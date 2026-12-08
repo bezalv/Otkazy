@@ -454,6 +454,15 @@ export async function persistResult(pool, result, { allowPilotError = false } = 
       return { status, dealId: id };
     }
     if (status === 'skipped_by_reason') {
+      const skip=result.skip_details;
+      if(skip && ['сотрудник','техническое обращение','дубль','дополнительный контакт'].includes(skip.reason)) {
+        const details={reason:skip.reason,policy_version:String(skip.policy_version || '').slice(0,80),
+          proof_fact_ids:Array.isArray(skip.proof_fact_ids) ? skip.proof_fact_ids.filter(x=>typeof x==='string' && /^(f\d+|metric:[a-z_]+)$/.test(x)).slice(0,50) : [],
+          llm_tokens:Number.isSafeInteger(skip.llm_tokens) && skip.llm_tokens>=0 ? skip.llm_tokens : null};
+        await connection.query({text:`UPDATE public.lost_processing_jobs SET skip_details=$3::jsonb
+          WHERE id=$1 AND lease_token=$2 AND status='processing' AND lease_until>clock_timestamp()`,
+          values:[operation,lease,JSON.stringify(details)]});
+      }
       await connection.query(insertStatement('lost_deals', { ...baseDealRow(deal), analysis_count: 0 }, {
         timestamps: ['updated_at'], conflict: dealConflict(false),
       }));

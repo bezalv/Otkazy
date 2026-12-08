@@ -28,7 +28,10 @@ for (const patch of restorePatches) {
   if (judge.split(patch.find).length !== 2) throw new Error(`Патч приложения ${patch.id} применяется неоднозначно`);
   judge = judge.replace(patch.find, () => patch.replace);
 }
-const writer = await read('prototype/prompts/writer_v2.5.md');
+// Старую сборку выше проверяем как неизменный архив n8n. Рабочие правила
+// приложения v3 согласованы отдельно и не наследуют противоречивые блоки v2.
+judge = await read('prototype/prompts/closure-judge-v3.md');
+const writer = await read('prototype/prompts/closure-writer-v3.md');
 const prompts = { 'judge.md': judge, 'writer.md': writer };
 const destination = resolve(root, 'app/prompts');
 if (process.argv.includes('--check')) {

@@ -6,6 +6,7 @@ import test from 'node:test';
 import { persistResult, lookupOperation, loadResumableResult } from '../../app/src/persistence/index.mjs';
 import { enqueueDueAudioChecks } from '../../app/src/audio-wait/scheduler.mjs';
 import { createDelivery } from '../../app/src/delivery/index.mjs';
+import { factoryResult } from '../../app/src/rules/factory-result.mjs';
 
 const pglitePath = resolve('tmp/pgtest/node_modules/@electric-sql/pglite/dist/index.js');
 const schema = readFileSync('tests/restore-persistence/synthetic-schema.sql', 'utf8');
@@ -40,6 +41,7 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
   try {
     await db.exec(schema);
     await db.exec(migration);
+    await db.exec(readFileSync('db/proposals/closure-skip-details.sql','utf8'));
     await db.exec(readFileSync('db/proposals/worker-migration-fixtures/20261106031734_lost_audio_wait_origins.sql', 'utf8'));
     await db.exec(readFileSync('db/proposals/worker-migration-fixtures/20261105065551_lost_overwrite_history.sql', 'utf8'));
     const pool = {
@@ -59,6 +61,17 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
         VALUES ($1,$2,$3,'2026-11-02T00:00:00Z','batch',$4,$5,now()+interval '1 hour',$6,false)`,
       [id, `test-${id}`, dealId, status, leaseToken, silent]);
     }
+
+    await t.test('отказ завода сохраняется без коммуникаций и без оценки возврата',async()=>{
+      await job(operation(3001),{dealId:43001});
+      const card={...deal,deal_id:43001,lose_reason_id:'3123',lose_reason:'Отказано заводом'};
+      const outcome=factoryResult({deal_data:card});
+      await persistResult(pool,{...outcome.analysis,operation_id:operation(3001),lease_token:leaseToken,
+        deal_id:43001,deal_data:card,_status:'processed',silent:true});
+      const row=(await db.query('SELECT prompt_version,ai_verdict,ai_probability,ai_recovery_probability,ai_recoverable_now FROM lost_deal_analyses WHERE deal_id=43001')).rows[0];
+      assert.deepEqual(row,{prompt_version:'v3.0-20261208',ai_verdict:'правомерен',ai_probability:null,ai_recovery_probability:null,ai_recoverable_now:null});
+      assert.equal((await db.query('SELECT count(*)::int AS n FROM lost_deal_communications WHERE deal_id=43001')).rows[0].n,0);
+    });
 
     await t.test('успех записывает все три таблицы и завершает job', async () => {
       await job(operation(1));
@@ -230,11 +243,14 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
       await persistResult(pool, {
         operation_id: operation(9), lease_token: leaseToken, deal_id: 47,
         deal_data: { ...deal, deal_id: 47, lose_reason: 'Дубль' }, _status: 'skipped_by_reason',
+        skip_details:{reason:'техническое обращение',policy_version:'v3.0-20261208',proof_fact_ids:['f001'],llm_tokens:123},
       });
       const card = (await db.query('SELECT lose_reason, analysis_count FROM lost_deals WHERE deal_id=47')).rows[0];
       assert.deepStrictEqual(card, { lose_reason: 'Дубль', analysis_count: 0 });
       assert.equal((await db.query('SELECT count(*)::int AS n FROM lost_deal_analyses WHERE deal_id=47')).rows[0].n, 0);
       assert.equal((await db.query('SELECT status FROM lost_processing_jobs WHERE id=$1', [operation(9)])).rows[0].status, 'done');
+      assert.deepEqual((await db.query('SELECT skip_details FROM lost_processing_jobs WHERE id=$1',[operation(9)])).rows[0].skip_details,
+        {reason:'техническое обращение',policy_version:'v3.0-20261208',proof_fact_ids:['f001'],llm_tokens:123});
     });
 
     await t.test('потерянный ответ COMMIT разрешается только последующим чтением', async () => {

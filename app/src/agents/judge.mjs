@@ -1,3 +1,4 @@
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
 const PROOF_SOURCES = ['call_transcript', 'chat', 'chat_voice_transcript', 'screenshot_chat'];
 const VERDICTS = ['правомерен', 'неправомерен', 'недостаточно_данных'];
 const PROOF_TYPES = ['client_statement', 'manager_statement', 'crm_comment', 'metric', 'absence'];
@@ -117,6 +118,12 @@ export function parseJudgeResponse(response, prepared, writerSystemPrompt, now =
   if (!validJudge(parsed.judge)) return { error: true, message: 'Ответ судьи не соответствует схеме' };
 
   const factsPacket = prepared.facts_packet || {};
+  if(factsPacket.policy_version===CLOSURE_POLICY_VERSION) {
+    // Старые поля остаются пустыми для совместимости таблиц и потребителей.
+    Object.assign(parsed.judge,{manager_mistakes:[],questions_for_manager:[],key_signals:[],recoverable_level:null});
+    if(parsed.judge.technical_case!==undefined && typeof parsed.judge.technical_case!=='boolean')
+      return {error:true,message:'Некорректный признак технического обращения'};
+  }
   const facts = factsPacket.facts || [];
   const metrics = factsPacket.metrics || {};
   const { warnings, errorCount } = validateProofs(parsed.judge, facts, metrics);

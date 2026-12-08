@@ -73,7 +73,12 @@ for (const [name, input] of Object.entries(cases)) {
 
     const oldFacts = runSnapshot(snapshots.facts, oldAnalytics);
     const newFacts = assembleFacts(newAnalytics, prompt);
-    assert.deepStrictEqual(newFacts, oldFacts);
+    // v3 меняет схему решения и добавляет метрики игнора. Исходные факты,
+    // коммуникации и журнал при этом должны сохраняться без искажения.
+    assert.deepStrictEqual(newFacts.facts_packet.facts, oldFacts.facts_packet.facts);
+    assert.deepStrictEqual(newFacts.communications, oldFacts.communications);
+    assert.deepStrictEqual(newFacts.journal_text, oldFacts.journal_text);
+    assert.equal(newFacts.facts_count,oldFacts.facts_count);
   });
 }
 

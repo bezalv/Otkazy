@@ -1,4 +1,5 @@
 import { parseJudgeResponse } from './judge.mjs';
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
 import { skipWriterComment, shouldRunWriter, parseWriterResponse } from './writer.mjs';
 import { buildFinalOutput } from './final-output.mjs';
 import { pgSafeReason } from '../rules/pipeline-gate.mjs';
@@ -251,9 +252,10 @@ export async function runAgents({ prepared, pipelineGate, analytics, screenshotS
     return afterRepairFailure('Сбой анализа: ссылки судьи не прошли формальную проверку',
       prepared, { parsed, judgeResponse }, repaired);
   }
-  // CRM-комментарий остаётся в материалах, но не превращается в доказанное
-  // решение клиента, когда самих слов клиента нет. Проверка намеренно узкая.
-  const commentCheck = managerCommentGuard(parsed.judge, prepared.facts_packet.facts);
+  // В v3 конкретный CRM-комментарий допускается как самостоятельное основание;
+  // прежний запрет сохранён только для воспроизведения старой версии правил.
+  const closureOnly=prepared.facts_packet.policy_version===CLOSURE_POLICY_VERSION;
+  const commentCheck = managerCommentGuard(parsed.judge, prepared.facts_packet.facts,prepared.facts_packet.policy_version);
   if (commentCheck.block) {
     const reason = commentCheck.reason === 'factory_refusal_without_fact'
       ? 'Сбой анализа: не удалось автоматически подтвердить технический отказ' : 'Сбой анализа: отказ клиента не подтверждён его словами';
@@ -261,7 +263,13 @@ export async function runAgents({ prepared, pipelineGate, analytics, screenshotS
       prepared, { parsed, judgeResponse }, repaired);
   }
   let writerOutput;
-  if (shouldRunWriter(parsed.judge)) {
+  if(closureOnly && parsed.judge.technical_case===true && parsed.judge.risk_factors.length===0)
+    return pipelineError('Техническое обращение не подтверждено фактами',prepared,{parsed});
+  if(closureOnly) {
+    writerOutput={...parsed,final_comment:parsed.judge.technical_case ? 'Техническое обращение — исключено из оценки.'
+      : `${parsed.judge.verdict_reason_short}. ${parsed.judge.exact_reason}`,
+      writer_model:null,writer_usage:null,_block:'writer_skipped'};
+  } else if (shouldRunWriter(parsed.judge)) {
     if (typeof writerSystemPrompt !== 'string' || !writerSystemPrompt.trim()) {
       return afterRepairFailure('Сбой писателя: отсутствует промпт', prepared, { parsed }, repaired);
     }
@@ -291,7 +299,7 @@ export async function runAgents({ prepared, pipelineGate, analytics, screenshotS
     output.multi_agent_analysis.judge_usage_complete = repaired.usage !== null;
     output.llm_meta.judge_usage_complete = repaired.usage !== null;
     // Учитываем отсутствие статистики писателя, если он действительно вызывался.
-    const writerCalled = shouldRunWriter(parsed.judge);
+    const writerCalled = !closureOnly && shouldRunWriter(parsed.judge);
     const writerUsage = writerCalled ? addUsage([{ usage:writerOutput.writer_usage }]) : Object.fromEntries(USAGE_FIELDS.map(key=>[key,0]));
     const totalUsage = repaired.usage && writerUsage ? addUsage([{usage:repaired.usage},{usage:writerUsage}]) : null;
     output.llm_meta.usage_complete = totalUsage !== null;

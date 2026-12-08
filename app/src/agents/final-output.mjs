@@ -1,4 +1,5 @@
-// Формат ответа соответствует ноде «final-output» от 19.10.2026.
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
+// Формат ответа сохраняет совместимость с таблицами n8n.
 export function buildFinalOutput(input, analytics, screenshotStats) {
   const judge = input.judge;
   // Сводка попадает в ai_judge_json вместе с фактами, чтобы неполное
@@ -8,7 +9,8 @@ export function buildFinalOutput(input, analytics, screenshotStats) {
   const stats = input.transcription_stats;
   const coverage = stats && coverageFields.every(key => Number.isSafeInteger(stats[key]) && stats[key] >= 0)
     ? Object.fromEntries(coverageFields.map(key => [key, stats[key]])) : null;
-  const probability = { высокий: 80, средний: 50, низкий: 20 }[judge.recoverable_level] || 0;
+  const probability = input.facts_packet?.policy_version === CLOSURE_POLICY_VERSION ? null
+    : { высокий: 80, средний: 50, низкий: 20 }[judge.recoverable_level] || 0;
   const classification = {
     reason_class: judge.closure_reason_class || null,
     maturity: null,
@@ -35,6 +37,8 @@ export function buildFinalOutput(input, analytics, screenshotStats) {
     writer_model: input.writer_model || null,
   };
   const multiAgentAnalysis = {
+    ...(input.facts_packet?.policy_version ? {policy_version:input.facts_packet.policy_version,
+      technical_case:judge.technical_case===true} : {}),
     verdict: judge.verdict,
     verdict_reason_short: judge.verdict_reason_short,
     recoverable_level: judge.recoverable_level,
@@ -58,6 +62,7 @@ export function buildFinalOutput(input, analytics, screenshotStats) {
     ...(coverage ? { transcription_coverage: coverage } : {}),
   };
   return {
+    ...(input.facts_packet?.policy_version ? {prompt_version:input.facts_packet.policy_version} : {}),
     classification,
     llm_meta: llmMeta,
     multi_agent_analysis: multiAgentAnalysis,

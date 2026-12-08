@@ -1,4 +1,5 @@
 import { exactMillisTimestamp } from '../time-precision.mjs';
+import { factoryReason } from '../rules/closure-policy.mjs';
 import { getRoleSessionContextScope } from '../worker/role-session-context.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
@@ -43,6 +44,7 @@ const PAUSE_REASONS = {
 };
 
 const SKIP_REASONS = {
+  3133: 'сотрудник',
   3297: 'дубль',
   3131: 'дополнительный контакт',
 };
@@ -318,6 +320,14 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       chat_messages_raw: 0, tasks: 0, chats_count: 0, screenshots_found: 0,
     };
     return { ...result, _status: 'skipped_by_reason', _skip_reason_key: reason };
+  }
+
+  // Согласовано 08.12.2026: эти причины сами являются основанием закрытия.
+  // Не объявляем непрочитанные источники полными; решение не требует их сбора.
+  if (factoryReason(dealData)) {
+    dealData.communications=[];
+    dealData.comm_stats={};
+    return {...result,_status:'factory_refusal'};
   }
 
   // Для свежего отказа даём Voximplant завершить запись: исходный пакет

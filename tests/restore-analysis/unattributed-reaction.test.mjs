@@ -50,8 +50,8 @@ test('реакция остаётся неизвестным фактом; ме�
  assert.equal(fact.actor,'unknown');assert.equal(fact.content,'👍');assert.equal(fact.unknown_author_reaction,true);
  assert.equal(dsEvaluate([fact]).enough,false);
  const judge={verdict:'правомерен',verdict_reason_short:'Отказ',closure_reason_class:'other',recoverable_level:null,
- misplaced:false,correct_stage:null,exact_reason:'Причина',manager_mistakes:[],risk_factors:[],questions_for_manager:[],
- key_signals:['client_statement','manager_statement','absence','metric','crm_comment'].map(proof_type=>({signal:'Вывод',proof_type,proof_fact_ids:[fact.fact_id]}))};
+ misplaced:false,correct_stage:null,exact_reason:'Причина',manager_mistakes:[],key_signals:[],questions_for_manager:[],
+ risk_factors:['client_statement','manager_statement','absence','metric','crm_comment'].map(proof_type=>({factor:'Вывод',proof_type,proof_fact_ids:[fact.fact_id]}))};
  const response={choices:[{message:{content:JSON.stringify(judge)}}]};
  const parsed=parseJudgeResponse(response,prepared,'Промпт',Date.parse(cutoff));
  assert.equal(parsed.proof_errors_count,5);

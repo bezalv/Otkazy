@@ -1,4 +1,5 @@
-// Узкая защита от приписывания клиенту отказа, известного только из CRM.
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
+// Историческая защита v2 от приписывания клиенту отказа, известного только из CRM.
 // Наличие другой клиентской реплики НЕ доказывает конкретную причину отказа:
 // полную смысловую сверку обоснования этот контроль не заменяет.
 const CLIENT_SOURCES = new Set(['call_transcript', 'chat', 'chat_voice_transcript', 'screenshot_chat']);
@@ -40,7 +41,10 @@ function assertsDecision(value) {
  * Технический отказ завода остаётся на оценку судьи по подтверждающим фактам;
  * поле причины само по себе ничего не доказывает.
  */
-export function managerCommentGuard(judge, facts) {
+export function managerCommentGuard(judge, facts, policyVersion) {
+  // В v3 комментарии менеджера разрешены как самостоятельный источник.
+  // Ссылки на CRM по-прежнему проверяются как crm_comment, не client_statement.
+  if(policyVersion===CLOSURE_POLICY_VERSION)return {block:false};
   if (!judge || typeof judge !== 'object' || !Array.isArray(facts)) return { block: false };
   const hasComment = facts.some(f => f?.source === 'crm_comment' && typeof f.content === 'string' && f.content.trim());
   if (!hasComment) return { block: false };

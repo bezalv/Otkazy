@@ -21,11 +21,9 @@ test('время разговора важнее времени регистра
   assert.equal(result.excluded.calls,1);assert.equal(c.raw.calls[0].CREATED,'2026-11-04T10:05:00Z');
 });
 
-test('пересечение границы, равное время и неизвестное начало не считаются известным прошлым', () => {
-  for(const c1 of [call('2026-11-04T09:59:00Z','2026-11-04T09:59:00Z','2026-11-04T10:01:00Z'),
-    call(cutoff,cutoff,'2026-11-04T10:01:00Z'),call('2026-11-04T09:59:00Z',null,null),
-    { ...call('2026-11-04T09:59:00Z','2026-11-04T09:59:00Z',null),SETTINGS:{RECORD_URL:'https://example.test/record'} },
-    call('2026-11-04T09:59:00Z','2026-11-04T09:59:00Z',cutoff)]) {
+test('равное время начала и неизвестное начало/окончание не считаются подтверждёнными', () => {
+  for(const c1 of [call(cutoff,cutoff,'2026-11-04T10:01:00Z'),call('2026-11-04T09:59:00Z',null,null),
+    { ...call('2026-11-04T09:59:00Z','2026-11-04T09:59:00Z',null),SETTINGS:{RECORD_URL:'https://example.test/record'} }]) {
     const c=collection();c.raw.calls=[c1];assert.equal(scopeCollectionAtLose(c).error.source,'calls');
   }
 });

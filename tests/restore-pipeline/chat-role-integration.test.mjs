@@ -107,8 +107,8 @@ function neutralFixture(badProof = null) {
       const refs = badProof === 'fact' ? [neutral.fact_id] : badProof === 'metric' ? ['metric:chats_client'] : [];
       const judge = { verdict: 'правомерен', verdict_reason_short: 'Клиент отказался', recoverable_level: null,
         closure_reason_class: 'other', misplaced: false, correct_stage: null, exact_reason: 'Клиент отказался от замены.',
-        manager_mistakes: badProof ? [{ mistake: 'Ошибка', proof_type: badProof === 'metric' ? 'metric' : 'client_statement', proof_fact_ids: refs }] : [],
-        key_signals: [], risk_factors: [], questions_for_manager: [] };
+        risk_factors: badProof ? [{ factor: 'Основание', proof_type: badProof === 'metric' ? 'metric' : 'client_statement', proof_fact_ids: refs }] : [],
+        key_signals: [], manager_mistakes: [], questions_for_manager: [] };
       return { choices: [{ message: { content: JSON.stringify(judge) } }] };
     }
     if (options.role === 'writer') { calls.writer++; throw new Error('Писатель не должен вызываться'); }

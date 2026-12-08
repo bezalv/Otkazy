@@ -1,3 +1,4 @@
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
 // Поля и преобразования перенесены из «Подготовить SQL» (19.10.2026).
 const VOICEMAIL_PATTERNS = [
   'абонент не отвечает', 'голосовой почтовый ящик', 'голосовую почту',
@@ -87,9 +88,10 @@ export function processedRows(result, deal, comms) {
   const transcribed = calls.filter((comm) => comm.transcript && String(comm.transcript).length > 0).length;
   const failed = calls.filter((comm) => !comm.transcript && comm._needs_transcription).length;
   const correctness = analysis.verdict === 'правомерен' ? 'correct' : analysis.verdict === 'неправомерен' ? 'premature' : null;
-  const recoverable = analysis.verdict === 'правомерен' ? 'no'
+  const closureOnly = analysis.policy_version === CLOSURE_POLICY_VERSION;
+  const recoverable = closureOnly ? null : analysis.verdict === 'правомерен' ? 'no'
     : analysis.recoverable_level === 'высокий' ? 'yes_high' : analysis.recoverable_level === 'средний' ? 'yes_medium' : null;
-  const probability = analysis.recoverable_level === 'высокий' ? 80 : analysis.recoverable_level === 'средний' ? 50 : 0;
+  const probability = closureOnly ? null : analysis.recoverable_level === 'высокий' ? 80 : analysis.recoverable_level === 'средний' ? 50 : 0;
   const fullPrompt = result.full_prompt_text || '';
   const journal = result.journal_text || '';
   const row = {
@@ -102,7 +104,7 @@ export function processedRows(result, deal, comms) {
     comm_chat_messages: numeric(stats.chat_messages), comm_tasks: numeric(stats.tasks),
     comm_chats_count: numeric(stats.chats_count), trans_calls_transcribed: transcribed, trans_calls_failed: failed,
     last_ai_reason_class: emptyToNull(classification.reason_class), last_ai_maturity: emptyToNull(classification.maturity),
-    last_ai_probability: numeric(classification.reactivation_probability), last_ai_route: emptyToNull(classification.reactivation_route),
+    last_ai_probability: closureOnly ? null : numeric(classification.reactivation_probability), last_ai_route: emptyToNull(classification.reactivation_route),
     last_ai_misplaced: !!classification.misplaced_stage, last_ai_closure_correctness: correctness,
     last_ai_closure_reason_class: emptyToNull(analysis.closure_reason_class), last_ai_recoverable_now: recoverable,
     last_ai_recovery_probability: probability, last_ai_recovery_route: null,
@@ -113,7 +115,7 @@ export function processedRows(result, deal, comms) {
     deal_id: deal.deal_id, ai_summary: classification.summary || '', ai_exact_reason: classification.exact_reason || '',
     ai_reason_class: emptyToNull(classification.reason_class), ai_maturity: emptyToNull(classification.maturity),
     ai_contact_level: emptyToNull(classification.contact_level), ai_urgency: emptyToNull(classification.urgency),
-    ai_probability: numeric(classification.reactivation_probability), ai_route: emptyToNull(classification.reactivation_route),
+    ai_probability: closureOnly ? null : numeric(classification.reactivation_probability), ai_route: emptyToNull(classification.reactivation_route),
     ai_manager_script: classification.manager_script || '', ai_key_signals: json(classification.key_signals || []),
     ai_risk_factors: json(classification.risk_factors || []), ai_misplaced: !!classification.misplaced_stage,
     ai_correct_stage: emptyToNull(classification.correct_stage), llm_model: meta.model || '',

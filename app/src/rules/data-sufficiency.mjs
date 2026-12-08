@@ -105,11 +105,21 @@ function dsFactoryRefusal(facts) {
 }
 
 // Полная оценка достаточности. enough=false означает: судью не зовём.
-function dsEvaluate(facts) {
+function dsEvaluate(facts, packet = {}) {
   var client = dsClientSpeech(facts);
   var comments = dsManagerComments(facts);
   var refusal = dsFactoryRefusal(facts);
   var enough = client.count > 0 || comments.count > 0 || !!refusal;
+  if(packet.policy_version==='v3.0-20261208') {
+    const context=(facts || []).some(f=>f.actor==='manager' && DS_SPEECH_SOURCES.includes(f.source) && dsLen(f.content)>=20);
+    const meaningful=(facts || []).some(f=>f.actor==='client' && DS_SPEECH_SOURCES.includes(f.source)
+      && String(f.content || '').trim() && (context || !/^\s*(?:да|нет|здравствуйте|здравствуй|привет|добрый день|доброе утро|добрый вечер|алло|ок|хорошо|спасибо)[\s.!?,]*$/iu.test(f.content)));
+    enough=meaningful || comments.longest>0 || packet.metrics?.policy_ignore_eligible===true || !!refusal;
+    return {enough,policy_version:'v3.0-20261208',client_facts:client.count,longest_client_reply:client.longest,
+      manager_comments:comments.count,longest_manager_comment:comments.longest,factory_refusal:refusal,
+      ignore_rule:packet.metrics?.policy_ignore_eligible===true,facts_total:(facts || []).length,
+      missing:enough ? [] : ['содержательных сведений о решении клиента или подтверждённого основания закрытия']};
+  }
 
   // missing — это причины отсечки, а не опись всего, чего в сделке нет. У сделки, которая
   // идёт к судье, список пустой: иначе в data_sufficiency попадала бы строка «нет

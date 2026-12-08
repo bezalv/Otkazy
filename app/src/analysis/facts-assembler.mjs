@@ -1,3 +1,4 @@
+import { CLOSURE_POLICY_VERSION, closureContactMetrics } from '../rules/closure-policy.mjs';
 import { detectNoConversation } from './no-conversation.mjs';
 import { hasChatAttachments } from './chat-attachments.mjs';
 import { isMissedCallSystemMessage } from '../system-chat.mjs';
@@ -142,6 +143,8 @@ for (var i = 0; i < comms.length; i++) {
   var ts = c.date;
 
   if (c.type === 'call') {
+    if(c._crosses_lose_date) facts.push({fact_id:nextId(),source:'call_event',actor:'system',ts,
+      content:'Разговор начался до перевода в отказ и закончился после. По правилу владельца учитывается целиком; время отдельных реплик относительно закрытия не установлено.'});
     vmStats.calls_total++;
     var hasMgr = c.transcript_manager_text && c.transcript_manager_text.trim().length > 0;
     var hasCli = c.transcript_client_text && c.transcript_client_text.trim().length > 0;
@@ -392,6 +395,7 @@ var deal_card = {
   opportunity: input.opportunity,
   currency: input.currency,
   lose_reason: input.lose_reason,
+  lose_reason_id: input.lose_reason_id,
   lose_date: input.lose_date,
   days_in_lost: input.days_in_lost,
   stage_id: input.stage_id,
@@ -402,10 +406,12 @@ var deal_card = {
 };
 
 var facts_packet = {
+  policy_version: CLOSURE_POLICY_VERSION,
   deal_card: deal_card,
   metrics: analytics,
   facts: facts
 };
+Object.assign(facts_packet.metrics,closureContactMetrics(comms,facts,input.lose_date));
 
 var JUDGE_MODEL = 'openai/gpt-6-sol';
 var JUDGE_SYSTEM_PROMPT = judgeSystemPrompt;
@@ -428,8 +434,9 @@ var JUDGE_SCHEMA = {
   schema: {
     type: 'object',
     additionalProperties: false,
-    required: ['verdict', 'verdict_reason_short', 'recoverable_level', 'closure_reason_class', 'misplaced', 'correct_stage', 'exact_reason', 'manager_mistakes', 'key_signals', 'risk_factors', 'questions_for_manager'],
+    required: ['verdict', 'verdict_reason_short', 'recoverable_level', 'closure_reason_class', 'misplaced', 'correct_stage', 'exact_reason', 'manager_mistakes', 'key_signals', 'risk_factors', 'questions_for_manager', 'technical_case'],
     properties: {
+      technical_case: {type:'boolean'},
       verdict: { type: 'string', enum: ['правомерен', 'неправомерен', 'недостаточно_данных'] },
       verdict_reason_short: { type: 'string' },
       recoverable_level: { type: ['string', 'null'], enum: ['высокий', 'средний', 'низкий', null] },
@@ -437,10 +444,10 @@ var JUDGE_SCHEMA = {
       misplaced: { type: 'boolean' },
       correct_stage: { type: ['string', 'null'] },
       exact_reason: { type: 'string' },
-      manager_mistakes: { type: 'array', items: proofItem('mistake') },
-      key_signals: { type: 'array', items: proofItem('signal') },
+      manager_mistakes: { type: 'array', maxItems:0, items: proofItem('mistake') },
+      key_signals: { type: 'array', maxItems:0, items: proofItem('signal') },
       risk_factors: { type: 'array', items: proofItem('factor') },
-      questions_for_manager: { type: 'array', items: { type: 'string' } }
+      questions_for_manager: { type: 'array', maxItems:0, items: { type: 'string' } }
     }
   }
 };

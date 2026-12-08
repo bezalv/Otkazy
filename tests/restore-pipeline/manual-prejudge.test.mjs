@@ -71,13 +71,14 @@ test('тихий ручной прогон пишет в staging до судьи
   } finally {await db.close();}
 });
 
-test('результат писателя сохраняется в ручном staging вместе с вердиктом', {skip:!existsSync(pglite)},async()=>{
+test('краткий результат судьи сохраняется в staging без вызова писателя', {skip:!existsSync(pglite)},async()=>{
   const {db,pool}=await testDb();const events=[];
   try {
     const out=await runManualPrejudge({pool,dealId:42,stageHistoryId:'101',loseDate:cutoff,options:options(events,db,{writer:true}),uuid:()=>runId});
-    assert.equal(out.resultSaved,true);assert.deepEqual(events,['stt','judge','writer']);
+    assert.equal(out.resultSaved,true);assert.deepEqual(events,['stt','judge']);
     const row=(await db.query("SELECT payload FROM public.lost_prejudge_artifacts WHERE job_id=$1 AND artifact_type='judge_result'",[runId])).rows[0];
-    assert.equal(row.payload.analysis.multi_agent_analysis.final_comment,'Итог');
+    assert.equal(row.payload.analysis.multi_agent_analysis.final_comment,out.result.analysis.multi_agent_analysis.final_comment);
+    assert.equal(row.payload.analysis.multi_agent_analysis.writer_model,null);
     assert.equal(row.payload.analysis.multi_agent_analysis.verdict,'правомерен');
   } finally {await db.close();}
 });

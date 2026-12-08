@@ -25,10 +25,10 @@ test('живой незавершённый вызов с ID телефонии 
   assert.equal(awAssess([{...call,COMPLETED:'N',END_TIME:null}],lost,enabled,null,now).state,'waiting');
   assert.equal(awAssess([{...call,COMPLETED:'N',ORIGIN_ID:'',START_TIME:'2026-10-28T11:14:20Z'}],lost,enabled,null,now).state,'ready');
 });
-test('сбор для ожидания допускает пересечение отказа, вход судьи сохраняет историческую границу',()=>{
+test('126750: начавшийся до отказа звонок допускается целиком с явной отметкой',()=>{
   const c={deal_data:{lose_date:lost},raw:{calls:[call],comments:[],tasks:[],sessions:[]}};
   assert.equal(scopeCollectionAtLose(c,{forAudioWait:true}).error,undefined);
-  assert.match(scopeCollectionAtLose(c).error.reason,/пересекает/);
+  assert.equal(scopeCollectionAtLose(c).collection.raw.calls[0]._crosses_lose_date,true);
 });
 test('рабочий обработчик ставит продолжающийся разговор в очередь, не вызывает судью и перечитывает его позже',async()=>{
   let observed=call, paid=0, reads=0;
@@ -44,9 +44,11 @@ test('рабочий обработчик ставит продолжающий�
   const args={dealId:126750,bitrix,nowMs:now,wait:async()=>{},audioWaitEnabledAt:enabled,
     judgeSystemPrompt:'test',writerSystemPrompt:'test',llm:{complete:async()=>{paid++;throw Error('paid');}}};
   const first=await processDeal(args);assert.equal(first.status,'waiting');assert.equal(paid,0);
-  observed={...call,SETTINGS:{RECORD_URL:'https://example.test/record'}};
-  const second=await processDeal({...args,nowMs:now+600000,savedAudioWait:{...first.audioWait.queue,state:'waiting'}});
-  assert.equal(second.status,'blocked');assert.match(second.pipelineGate.pipeline_error,/пересекает/);
-  assert.equal(second.pipelineGate.kind,'call_crosses_cutoff');assert.equal(second.pipelineGate.final,true);
+  observed={...call,SETTINGS:{RECORD_URL:'https://example.test/record?fileId=1688896'}};
+  let transcription=0;
+  const second=await processDeal({...args,nowMs:now+600000,savedAudioWait:{...first.audioWait.queue,state:'waiting'},
+    transcribe:async request=>{transcription++;assert.equal(request.activity_id,'1658188');return {success:false,error:'Тестовая ошибка STT'};}});
+  assert.equal(transcription,1);assert.equal(second.status,'blocked');
+  assert.doesNotMatch(second.pipelineGate.pipeline_error,/пересекает/);
   assert.equal(reads,2);assert.equal(paid,0);
 });

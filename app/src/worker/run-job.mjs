@@ -1,4 +1,5 @@
 import { processDeal } from '../process-deal.mjs';
+import { CLOSURE_POLICY_VERSION } from '../rules/closure-policy.mjs';
 import { safeErrorUsageMeta } from '../persistence/rows.mjs';
 import { revalidateRoleInferenceMetadata, markRoleUsageUnknown } from './role-inference-metadata.mjs';
 import { PrejudgeStageError } from '../persistence/prejudge.mjs';
@@ -9,6 +10,7 @@ import { resolveCurrentTransition } from '../collect/index.mjs';
 // аренды не превращаются в результат сделки и оставляются очереди на восстановление.
 export function toPersistenceResult(job, outcome, audioOriginHistoryId = null, verifiedRoleHistoryId = null) {
   const base = { deal_id: Number(job.deal_id), operation_id: job.id, lease_token: job.lease_token, silent: job.silent === true,
+    prompt_version:CLOSURE_POLICY_VERSION,
     audio_origin_stage_history_id: audioOriginHistoryId,
     ...(verifiedRoleHistoryId ? {role_origin_stage_history_id:verifiedRoleHistoryId} : {}) };
   const collection = outcome?.collection || {};
@@ -47,7 +49,8 @@ export function toPersistenceResult(job, outcome, audioOriginHistoryId = null, v
     communications: [], comm_stats: {}, audio_wait: outcome.audioWait.queue, audio_wait_expired: true,
   };
   if (outcome?.status === 'waiting') return { ...base, _status: 'waiting_audio', audio_wait: outcome.audioWait.queue };
-  if (outcome?.status === 'skipped_by_reason') return { ...base, _status: 'skipped_by_reason', deal_data: collection.deal_data };
+  if (outcome?.status === 'skipped_by_reason') return { ...base, _status: 'skipped_by_reason', deal_data: collection.deal_data,
+    skip_details:outcome.skipDetails || {reason:collection._skip_reason_key,policy_version:CLOSURE_POLICY_VERSION} };
   if (outcome?.status === 'skipped' || outcome?.status === 'skip' || collection._reason === 'not_in_lost_stage') return { ...base, _status: 'skipped' };
   return {
     ...base, _status: 'error',

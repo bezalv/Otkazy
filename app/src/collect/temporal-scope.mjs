@@ -49,13 +49,13 @@ export function scopeCollectionAtLose(collection, { screenshots = true, forAudio
     if (actual && ((hasAudio && end === null) || (end !== null && end < start))) {
       return { error: { source: 'calls', reason: 'Не подтверждено время окончания записи' } };
     }
-    if (!forAudioWait && actual && start !== null && end !== null && end >= cutoff) {
-      return { error: { source: 'calls', code:'call_crosses_cutoff',
-        reason: 'Звонок пересекает момент отказа: без времени отдельных реплик нельзя отнести весь разговор к периоду до закрытия' } };
-    }
+    // Решение владельца 08.12.2026: разговор, начавшийся до закрытия,
+    // учитывается целиком. Окончания и готовой записи по-прежнему ждёт очередь.
+    const crossing=actual && start !== null && end !== null && end >= cutoff;
     // CREATED сохраняется для распознавания планируемой CRM-активности;
     // дата события передаётся отдельно, не меняя исходную активность.
-    scoped.calls.push(actual ? { ...call, _historical_event_time: timing?.start ?? call.START_TIME } : call);
+    scoped.calls.push(actual ? { ...call, _historical_event_time: timing?.start ?? call.START_TIME,
+      ...(crossing ? {_crosses_lose_date:true} : {}) } : call);
   }
   for (const [key, field, source] of [['comments', 'CREATED', 'comments'], ['tasks', null, 'tasks']]) {
     for (const item of raw[key]) {

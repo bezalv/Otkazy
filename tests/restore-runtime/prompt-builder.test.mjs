@@ -12,6 +12,7 @@ const sourceRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const paths = ['bench/build-restore-prompts.mjs', 'prototype/prompts/judge_v2.8.md',
   'prototype/prompts/models/gpt-6-sol/patches.json', 'prototype/prompts/models/gpt-6-sol/judge.md',
   'prototype/prompts/restore-patches.json', 'prototype/prompts/writer_v2.5.md',
+  'prototype/prompts/closure-judge-v3.md', 'prototype/prompts/closure-writer-v3.md',
   'app/prompts/judge.md', 'app/prompts/writer.md'];
 
 async function fixture(action) {

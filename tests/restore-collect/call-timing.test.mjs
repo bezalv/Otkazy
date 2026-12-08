@@ -77,13 +77,13 @@ test('статистика читается постранично; старый
   const c=await f.run();assert.equal(c._sources.calls.complete,true);
   assert.equal(f.requests.filter(r=>r.method==='voximplant.statistic.get').length,2);
 });
-test('подтверждённая запись после отказа исключается целиком, пересекающая отказ блокируется',()=>{
+test('отдельный поздний звонок исключается, начатый до отказа включается целиком',()=>{
   for(const [start,duration,expected] of [['2026-11-26T09:43:00Z','10','excluded'],['2026-11-26T09:42:00Z','60','blocked']]){
     const call=attachVerifiedCallTiming(planned,[{...statistic,CALL_START_DATE:start,CALL_DURATION:duration}]);
     const c={deal_data:{lose_date:cutoff},raw:{calls:[call],comments:[],tasks:[],sessions:[]}};
     const scoped=scopeCollectionAtLose(c);
     if(expected==='excluded'){assert.equal(scoped.collection.raw.calls.length,0);assert.equal(scoped.excluded.calls,1);}
-    else assert.match(scoped.error.reason,/пересекает/);
+    else assert.equal(scoped.collection.raw.calls[0]._crosses_lose_date,true);
   }
 });
 test('поддельные или перенесённые на другой звонок метаданные не обходят проверку',()=>{

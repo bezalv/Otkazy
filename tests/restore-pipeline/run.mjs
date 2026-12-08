@@ -124,7 +124,7 @@ test('ошибка скриншота блокирует судью', async () =
   assert.equal(result.analysis, undefined);
 });
 
-test('комментарий доходит до судьи, но не доказывает слова клиента', async () => {
+test('конкретный комментарий допускается как основание решения в v3', async () => {
   let calls = 0;
   const judge = {
     verdict: 'правомерен', verdict_reason_short: 'Клиент отказался', recoverable_level: null,
@@ -145,10 +145,40 @@ test('комментарий доходит до судьи, но не дока�
     return original(method, body);
   };
   const result = await processDeal(args);
-  assert.equal(result.status, 'error');
-  assert.equal(result.analysis.multi_agent_analysis, null);
-  assert.match(result.analysis.pipeline_error, /отказ клиента не подтверждён/);
+  assert.equal(result.status, 'processed');
+  assert.equal(result.analysis.multi_agent_analysis.verdict,'правомерен');
+  assert.equal(result.analysis.pipeline_error,undefined);
   assert.equal(calls, 1);
+});
+
+for (const technical of [true,false]) test(`технический запрос: маршрутизация ${technical ? 'без вердикта' : 'обычной продажи'}`,async()=>{
+  let calls=0;
+  const args=fixture({llm:{async complete(body){
+    calls++;
+    const packet=JSON.parse(body.messages[1].content),fact=packet.facts.find(f=>f.source==='crm_comment');
+    return {content:JSON.stringify({verdict:technical?'недостаточно_данных':'правомерен',
+      verdict_reason_short:technical?'техническое обращение':'отказ подтверждён',
+      exact_reason:technical?'Запрос документов по выполненному заказу':'Заказал у других',
+      recoverable_level:null,closure_reason_class:'other',misplaced:false,correct_stage:null,
+      manager_mistakes:[],key_signals:[],questions_for_manager:[],technical_case:technical,
+      risk_factors:[{factor:'Конкретный комментарий',proof_fact_ids:[fact.fact_id],proof_type:'crm_comment'}]}),
+      usage:{prompt_tokens:100,completion_tokens:50,total_tokens:150}};
+  }}});
+  const original=args.bitrix.request;
+  args.bitrix.request=async(method,body)=>method==='crm.timeline.comment.list' ? {result:[{
+    ID:1,AUTHOR_ID:65,CREATED:'2026-11-03T00:00:00Z',FILES:{},
+    COMMENT:technical?'Клиент запросил только УПД по выполненному заказу':'Клиент заказал у других. Также запросил УПД по прежней покупке.',
+  }]} : original(method,body);
+  const result=await processDeal(args);
+  assert.equal(calls,1);
+  if(technical){
+    assert.equal(result.status,'skipped_by_reason');assert.equal(result.analysis,undefined);
+    assert.equal(result.skipDetails.reason,'техническое обращение');
+    assert.deepEqual(result.skipDetails.proof_fact_ids,['f001']);assert.equal(result.skipDetails.llm_tokens,150);
+  }else{
+    assert.equal(result.status,'processed');assert.equal(result.analysis.multi_agent_analysis.technical_case,false);
+    assert.equal(result.analysis.classification.reactivation_probability,null);
+  }
 });
 
 function withChat(args, connector, messages) {

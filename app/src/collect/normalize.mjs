@@ -361,6 +361,7 @@ function callEvent(call) {
     responsible_id: call.RESPONSIBLE_ID, description: call.DESCRIPTION || '',
     provider: call.PROVIDER_ID || '', provider_type_id: call.PROVIDER_TYPE_ID || '',
     completed: call.COMPLETED || '', audio_url: audioUrl, audio_files: files,
+    ...(call._crosses_lose_date ? {_crosses_lose_date:true} : {}),
     _recording_wait_exempt_reason: awNonBlockingReason(call),
     activity_id: call.ID, _needs_transcription: audioUrl || files.length > 0,
   };

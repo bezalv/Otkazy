@@ -1,4 +1,5 @@
 import { collectDeal } from './collect/index.mjs';
+import { factoryResult } from './rules/factory-result.mjs';
 import { normalizeCommunications, TemporalScopeError } from './collect/normalize.mjs';
 import { scopeCollectionAtLose } from './collect/temporal-scope.mjs';
 import { planAudioWait } from './audio-wait/index.mjs';
@@ -110,6 +111,7 @@ export async function processDeal({
     } catch { throw new PrejudgeStageError(); }
   };
   if (collected._status !== 'pending_normalization') {
+    if(collected._status==='factory_refusal')return factoryResult(collected);
     // Недоступная статистика не должна оставлять только общую ошибку сбора:
     // сохраняем исходные даты и ID файлов до любого платного вызова.
     if (checkpoint && collected._sources?.calls?.timing_errors?.length) {
@@ -154,8 +156,8 @@ export async function processDeal({
 
   // audio-wait получает неизменённый полный набор, чтобы не повредить уже
   // сохранённые ожидания. Судье и распознаванию — только события до отказа.
-  // Облегчённая граница выше предназначена только для очереди. После ожидания
-  // обязательно повторяем строгую проверку: поздние слова не становятся прошлым.
+  // После ожидания повторяем проверку дат. Начавшийся до отказа разговор
+  // включается целиком; отдельные последующие события остаются исключёнными.
   const finalScope = scopeCollectionAtLose(temporal?.collection ?? collected, { screenshots });
   if (finalScope.error) return blockedTemporalScope(collected, audioWait, finalScope.error.source, finalScope.error.reason, finalScope.error.code);
   temporal ||= finalScope;
@@ -294,7 +296,7 @@ export async function processDeal({
       messages:prepared.judge_request_body.messages.map((item,index) => index === 1
         ? { ...item, content:JSON.stringify(prepared.facts_packet,null,2) } : item) };
   }
-  const sufficiency = dsEvaluate(prepared.facts_packet.facts);
+  const sufficiency = dsEvaluate(prepared.facts_packet.facts,prepared.facts_packet);
   prepared._data_enough = sufficiency.enough;
   prepared._data_sufficiency = sufficiency;
   if (!sufficiency.enough) prepared.judge = dsInsufficientJudge(sufficiency);
@@ -305,6 +307,12 @@ export async function processDeal({
     writerSystemPrompt, client: checkedLlm, now: evaluatedAt, rejectUnknownRoleProof: semanticChatRoles === true,
     repairProofErrors, silent, semanticChatRoles,
   });
+  if(!analysis.pipeline_error && analysis.multi_agent_analysis?.technical_case===true) return {
+    status:'skipped_by_reason',collection:{...collected,_skip_reason_key:'техническое обращение'},
+    skipDetails:{reason:'техническое обращение',policy_version:prepared.facts_packet.policy_version,
+      proof_fact_ids:analysis.multi_agent_analysis.risk_factors.flatMap(x=>x.proof_fact_ids),
+      llm_tokens:analysis.llm_meta.total_tokens},...roleFields(),
+  };
   return {
     status: analysis.pipeline_error ? 'error' : 'processed',
     collection: collected, dealData: normalized.deal_data, audioWait, calls, pipelineGate, analysis,

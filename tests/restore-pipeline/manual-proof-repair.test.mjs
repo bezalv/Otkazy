@@ -230,13 +230,13 @@ test('ручной адаптер передаёт флаг и допускае�
     if(method==='tasks.task.list')return {result:{tasks:[]}};throw Error('forbidden');
   }};
   const llm={async complete(body,options){
-    if(options.role==='judge') { judges++;const j=verdict('f001');j.key_signals[0].proof_type=judges===1?'client_statement':'crm_comment';return response(j); }
+    if(options.role==='judge') { judges++;const j=verdict('f001');j.risk_factors=[{factor:'Основание',proof_fact_ids:['f001'],proof_type:judges===1?'client_statement':'crm_comment'}];j.key_signals=[];return response(j); }
     if(options.role==='writer'){writers++;return {usage:usage(1),choices:[{message:{content:'Комментарий'}}]};}throw Error('unexpected');
   }};
   const result=await runManualSessionPilot({dealId:42,expectedHistoryId:'101',expectedLoseDate:cutoff,from:'2026-01-01T00:00:00Z',
     silent:true,semanticChatRoles:true,repairProofErrors:true,bitrix,llm,judgeSystemPrompt:'Судья',writerSystemPrompt:'Писатель',
     audioWaitEnabledAt:'2026-01-01T00:00:00Z',nowMs:Date.parse('2026-11-05T00:00:00Z'),wait:async()=>{}});
-  assert.ok(network>0);assert.equal(judges,2);assert.equal(writers,1);assert.equal(result.preliminary.status,'processed');
+  assert.ok(network>0);assert.equal(judges,2);assert.equal(writers,0);assert.equal(result.preliminary.status,'processed');
   assert.equal(result.status,'unverified');assert.equal(result.delivery_permitted,false);
   assert.equal(result.preliminary.analysis.multi_agent_analysis.proof_repair.status,'corrected');
 });
