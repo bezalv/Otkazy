@@ -11,6 +11,19 @@ const judge = { verdict: 'правомерен', verdict_reason_short: 'Клие
   manager_mistakes: [], key_signals: [], risk_factors: [], questions_for_manager: [] };
 const response = value => ({ model: 'openai/gpt-6-sol', choices: [{ message: { content: JSON.stringify(value) } }] });
 
+test('прямое сообщение сотрудника о невозможности монтажа допускает технический отказ, финансовые и неподтверждённые версии — нет',()=>{
+ const internal={...judge,closure_reason_class:'other',verdict_reason_short:'Технический отказ завода',exact_reason:'Установить конструкцию невозможно.'};
+ for(const content of ['[p]\nНет возможности установить данную конструкцию\nВ плохом состоянии верхняя плита\n[/p]',
+  'Нет технической возможности изготовить конструкцию.', 'Невозможно смонтировать конструкцию.']) {
+  assert.equal(managerCommentGuard(internal,[{...comment,content}]).block,false,content);
+ }
+ for(const content of ['Нет возможности оплатить конструкцию.', 'Нет подтверждения, что невозможно установить конструкцию.',
+  'Нет возможности установить конструкцию?', 'Клиент сказал: нет возможности установить конструкцию.']) {
+  assert.equal(managerCommentGuard(internal,[{...comment,content}]).block,true,content);
+ }
+ assert.equal(managerCommentGuard(internal,[comment,{...client,content:'Нет возможности установить конструкцию.'}]).block,true);
+});
+
 test('причина клиента не устанавливается только по комментарию менеджера', () => {
   assert.deepEqual(managerCommentGuard(judge, [comment]), { block: true, reason: 'client_refusal_without_client_words' });
   assert.equal(managerCommentGuard({ ...judge, closure_reason_class: 'other' }, [comment]).block, true);
