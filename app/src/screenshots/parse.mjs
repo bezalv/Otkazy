@@ -207,6 +207,8 @@ function buildTurns(parsed, files) {
 
     turns.push({
       speaker: speaker, text: text, attachment: attachment,
+      ...(tn.role_method ? {role_method:tn.role_method,role_evidence:tn.role_evidence,
+        dialogue_type:tn.dialogue_type,interlocutor_name:tn.interlocutor_name} : {}),
       date_label: String(tn.date_label || ''), time: String(tn.time || ''),
       ts: stamp.ts, ts_precision: stamp.ts_precision, date_rule: rule,
       date_note: stamp.date_note,

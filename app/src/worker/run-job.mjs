@@ -57,7 +57,7 @@ export function toPersistenceResult(job, outcome, audioOriginHistoryId = null, v
     // Только блокировка с известной непоправимой без ручной проверки причиной
     // завершает конкретное ожидание аудио. Сетевые ошибки остаются повторяемыми.
     ...(outcome?.status === 'blocked' && outcome.pipelineGate?.final === true
-      && ['author_ambiguous', 'chat_connector_unknown'].includes(outcome.pipelineGate.kind)
+      && ['author_ambiguous', 'chat_connector_unknown', 'call_crosses_cutoff'].includes(outcome.pipelineGate.kind)
       ? { error_kind: outcome.pipelineGate.kind } : {}),
     _error: outcome?.pipelineGate?.pipeline_error || outcome?.analysis?.pipeline_error
       || (collection._sources?.openlines?.reason === 'latest_session_link_unverified'

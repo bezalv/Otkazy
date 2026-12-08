@@ -8,7 +8,7 @@ const time = value => chatMillisTimestamp(value)?.getTime() ?? null;
  * Это не исторический снимок: содержимое и роли могли измениться позже.
  * При неопределённой принадлежности события не объявляем источник полным.
  */
-export function scopeCollectionAtLose(collection, { screenshots = true } = {}) {
+export function scopeCollectionAtLose(collection, { screenshots = true, forAudioWait = false } = {}) {
   const cutoff = time(collection?.deal_data?.lose_date);
   if (cutoff === null) return { error: { source: 'calls', reason: 'Не подтверждена точная дата отказа' } };
   const raw = collection?.raw;
@@ -49,8 +49,9 @@ export function scopeCollectionAtLose(collection, { screenshots = true } = {}) {
     if (actual && ((hasAudio && end === null) || (end !== null && end < start))) {
       return { error: { source: 'calls', reason: 'Не подтверждено время окончания записи' } };
     }
-    if (actual && start !== null && end !== null && end >= cutoff) {
-      return { error: { source: 'calls', reason: 'Звонок пересекает момент отказа' } };
+    if (!forAudioWait && actual && start !== null && end !== null && end >= cutoff) {
+      return { error: { source: 'calls', code:'call_crosses_cutoff',
+        reason: 'Звонок пересекает момент отказа: без времени отдельных реплик нельзя отнести весь разговор к периоду до закрытия' } };
     }
     // CREATED сохраняется для распознавания планируемой CRM-активности;
     // дата события передаётся отдельно, не меняя исходную активность.

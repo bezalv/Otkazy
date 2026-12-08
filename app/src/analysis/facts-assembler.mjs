@@ -359,12 +359,21 @@ for (var i = 0; i < comms.length; i++) {
         var stContent = String(stn.text || '').trim();
         if (stn.attachment) stContent = (stContent ? stContent + ' ' : '') + '[вложение: ' + stn.attachment + ']';
         if (!stContent) continue;
+        if (stn.dialogue_type === 'internal') {
+          if (stActor === 'client') stActor = 'unknown';
+          stContent = 'Внутренняя переписка сотрудников; это не слова клиента: ' + stContent;
+        } else if (stn.role_method === 'unresolved') {
+          stActor = 'unknown';
+          stContent = 'Сторона диалога на изображении не подтверждена: ' + stContent;
+        }
         // Реплика выше первой плашки: точная дата неизвестна, в факте говорим об этом прямо
         if (stn.date_note) stContent = stContent + ' ' + stn.date_note;
         facts.push({
           fact_id: nextId(), source: 'screenshot_chat', actor: stActor,
           ts: stn.ts || ts, ts_precision: stn.ts_precision || null,
-          comment_id: c.comment_id || null, content: stContent
+          comment_id: c.comment_id || null, content: stContent,
+          ...(stn.role_method ? {role_method:stn.role_method,role_evidence:stn.role_evidence,
+            dialogue_type:stn.dialogue_type,screenshot_file_id:stn.file_id} : {})
         });
       }
     }

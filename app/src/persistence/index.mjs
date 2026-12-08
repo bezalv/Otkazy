@@ -243,7 +243,7 @@ async function rescheduleFailedAudioCheck(connection, job, id) {
   });
 }
 
-// Ошибка авторства не исправится ожиданием записи. Завершать можно только то
+// Ошибка авторства или границы реплик не исправится ожиданием записи. Завершать можно только то
 // ожидание, которому принадлежало задание, не затрагивая новый переход.
 async function cancelAmbiguousAudioCheck(connection, job, id, historyId) {
   if (typeof historyId !== 'string' || !/^[1-9]\d{0,29}$/.test(historyId)) {
@@ -437,7 +437,7 @@ export async function persistResult(pool, result, { allowPilotError = false } = 
       }, { returning: ' RETURNING id' }));
       if (inserted.rowCount !== 1 || !inserted.rows?.[0]?.id) throw new Error('Не удалось сохранить сбой');
       if (job.trigger_type === 'audio_wait') {
-        if (['author_ambiguous', 'chat_connector_unknown'].includes(result.error_kind)) {
+        if (['author_ambiguous', 'chat_connector_unknown', 'call_crosses_cutoff'].includes(result.error_kind)) {
           await cancelAmbiguousAudioCheck(connection, job, id, result.audio_origin_stage_history_id);
         } else {
           await rescheduleFailedAudioCheck(connection, job, id);

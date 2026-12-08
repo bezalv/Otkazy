@@ -7,11 +7,14 @@
 var NOTALK_MAX_SEC = 20;
 var NOTALK_ZERO_SEC_CHARS = 200;
 var NOTALK_MEANINGFUL_CHARS = 12;
+var NOTALK_SHORT_MEANINGFUL = ['не нужно', 'не надо', 'не актуально', 'неактуально',
+  'я купил', 'уже купил', 'заказал', 'заказала', 'передумал', 'передумала', 'отказываюсь', 'нет денег', 'дорого'];
 var NOTALK_MANAGER_REST_CHARS = 15;
 var NOTALK_DIALING = [
   'оставайтесь на линии', 'продолжаем дозваниваться', 'продолжаю дозвон', 'должны дозваниваться',
   'дозваниваться до абонента', 'ожидайте ответа', 'не отключайтесь', 'продолжаю вызов',
-  'запись разговоров активирована', 'запись разговора активирована', 'запись разговоров'
+  'запись разговоров активирована', 'запись разговора активирована', 'запись разговоров',
+  'разговоров актив'
 ];
 var NOTALK_MACHINE = [
   'абонент', 'абоненту', 'вызываемый', 'вне зоны действия', 'телефон выключен',
@@ -132,9 +135,11 @@ function detectNoConversationMono(wholeText, durationSec) {
   var rest = notalkStripList(wn, NOTALK_MACHINE);
   rest = notalkStripList(rest, NOTALK_BOT_SMALLTALK);
   rest = notalkStripList(rest, NOTALK_NOT_CLIENT);
+  var shortMeaningful = notalkHit(rest, NOTALK_SHORT_MEANINGFUL);
   rest = notalkStripWords(rest, NOTALK_GREETING);
   rest = notalkStripWords(rest, NOTALK_DEBRIS);
   if (rest.length > NOTALK_MEANINGFUL_CHARS) return null;
+  if (shortMeaningful) return null;
   if (machine) return { reason: 'machine', matched: machine, rest: rest, mono: true, duration_sec: durationSec };
   if (notClient) return { reason: 'not_client', matched: notClient, rest: rest, mono: true, duration_sec: durationSec };
   return { reason: 'greeting_only', matched: null, rest: rest, mono: true, duration_sec: durationSec };
@@ -159,9 +164,11 @@ function detectNoConversation(clientText, managerText, durationSec, isMono) {
   var rest = notalkStripList(cn, NOTALK_MACHINE);
   rest = notalkStripList(rest, NOTALK_BOT_SMALLTALK);
   rest = notalkStripList(rest, NOTALK_NOT_CLIENT);
+  var shortMeaningful = notalkHit(rest, NOTALK_SHORT_MEANINGFUL);
   rest = notalkStripWords(rest, NOTALK_GREETING);
   rest = notalkStripWords(rest, NOTALK_DEBRIS);
   if (rest.length > NOTALK_MEANINGFUL_CHARS) return null;
+  if (shortMeaningful) return null;
   if (machine) return { reason: 'machine', matched: machine, rest: rest, duration_sec: durationSec };
   if (notClient) return { reason: 'not_client', matched: notClient, rest: rest, duration_sec: durationSec };
   var badLine = notalkHit(mn, NOTALK_BAD_LINE);

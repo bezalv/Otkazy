@@ -1,4 +1,5 @@
 import { mergeScreenshotResults } from './parse.mjs';
+import { annotateScreenshotRoles } from './roles.mjs';
 
 function fileIndex(value) {
   if (typeof value === 'number' && Number.isInteger(value)) return value;
@@ -30,13 +31,14 @@ function coversFiles(response, files) {
       || typeof shot.is_chat_screenshot !== 'boolean') return false;
     ids.add(id);
   }
-  return parsed.turns.every(turn => {
+  const valid = parsed.turns.every(turn => {
     if (!turn || typeof turn !== 'object' || Array.isArray(turn)) return false;
     if (fileIndex(turn.file_id) < 0 || fileIndex(turn.file_id) >= files.length) return false;
     if (!['manager', 'client', 'unknown'].includes(turn.speaker)) return false;
     return ['text', 'attachment', 'time', 'date_label'].every(key =>
       turn[key] === undefined || turn[key] === null || typeof turn[key] === 'string');
   });
+  return valid ? parsed : false;
 }
 
 /** Сопоставляет ответы с комментариями и возвращает сбои для шлюза полноты. */
@@ -58,13 +60,15 @@ export function collectScreenshotResults({ base, tasks, responses, preparationFa
   const runs = tasks.filter(task => task._has_images).map(task => {
     const id = String(task.comment_id);
     const response = byComment.get(id);
-    if (!response || response.error || duplicates.has(id) || !coversFiles(response, task.files || [])) {
+    const parsed = response && !response.error && !duplicates.has(id) && coversFiles(response, task.files || []);
+    if (!parsed) {
       for (const file of task.files || []) {
         failures.push({ file_id: file.file_id, retryable: true, error: 'Не удалось распознать скриншот' });
       }
       return { error: { message: 'Не удалось распознать все скриншоты комментария' } };
     }
-    return response;
+    return { ...response, choices:[{...response.choices[0],message:{...response.choices[0].message,
+      content:JSON.stringify(annotateScreenshotRoles(parsed))}}] };
   });
   return { output: mergeScreenshotResults(base, tasks, runs), failures };
 }

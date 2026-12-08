@@ -63,7 +63,7 @@ test('неизвестное состояние не становится усп
 });
 
 test('только известная окончательная блокировка передаёт причину для остановки аудио', () => {
-  for (const kind of ['author_ambiguous', 'chat_connector_unknown']) {
+  for (const kind of ['author_ambiguous', 'chat_connector_unknown', 'call_crosses_cutoff']) {
     const outcome = { status: 'blocked', pipelineGate: { kind, final: true, pipeline_error: 'проверка' } };
     const result = toPersistenceResult(job, outcome, '101');
     assert.equal(result._status, 'error');

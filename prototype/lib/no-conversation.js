@@ -33,6 +33,9 @@ var NOTALK_ZERO_SEC_CHARS = 200;
 // Остаток текста после вырезания машинных фраз, приветствий и обрывков: больше этого —
 // значит клиент сказал что-то своё.
 var NOTALK_MEANINGFUL_CHARS = 12;
+// Даже короче общего порога это содержательные слова, а не приветствие.
+var NOTALK_SHORT_MEANINGFUL = ['не нужно', 'не надо', 'не актуально', 'неактуально',
+  'я купил', 'уже купил', 'заказал', 'заказала', 'передумал', 'передумала', 'отказываюсь', 'нет денег', 'дорого'];
 
 // Остаток реплики МЕНЕДЖЕРА для ветки «клиент сказал только приветствие». Если менеджер
 // говорил содержательно, разговор был, даже когда в NOTALK_PURPOSE нет подходящих слов.
@@ -52,7 +55,8 @@ var NOTALK_MANAGER_REST_CHARS = 15;
 var NOTALK_DIALING = [
   'оставайтесь на линии', 'продолжаем дозваниваться', 'продолжаю дозвон', 'должны дозваниваться',
   'дозваниваться до абонента', 'ожидайте ответа', 'не отключайтесь', 'продолжаю вызов',
-  'запись разговоров активирована', 'запись разговора активирована', 'запись разговоров'
+  'запись разговоров активирована', 'запись разговора активирована', 'запись разговоров',
+  'разговоров актив' // обрезанное системное вступление, звонок 1627954
 ];
 
 // ГРУППА A. Однозначно машина: сообщения оператора связи, голосовая почта, самоназвание бота.
@@ -233,10 +237,12 @@ function detectNoConversationMono(wholeText, durationSec) {
   var rest = notalkStripList(wn, NOTALK_MACHINE);
   rest = notalkStripList(rest, NOTALK_BOT_SMALLTALK);
   rest = notalkStripList(rest, NOTALK_NOT_CLIENT);
+  var shortMeaningful = notalkHit(rest, NOTALK_SHORT_MEANINGFUL);
   rest = notalkStripWords(rest, NOTALK_GREETING);
   rest = notalkStripWords(rest, NOTALK_DEBRIS);
 
   if (rest.length > NOTALK_MEANINGFUL_CHARS) return null;
+  if (shortMeaningful) return null;
   if (machine) return { reason: 'machine', matched: machine, rest: rest, mono: true, duration_sec: durationSec };
   if (notClient) return { reason: 'not_client', matched: notClient, rest: rest, mono: true, duration_sec: durationSec };
   return { reason: 'greeting_only', matched: null, rest: rest, mono: true, duration_sec: durationSec };
@@ -279,12 +285,14 @@ function detectNoConversation(clientText, managerText, durationSec, isMono) {
   var rest = notalkStripList(cn, NOTALK_MACHINE);
   rest = notalkStripList(rest, NOTALK_BOT_SMALLTALK);
   rest = notalkStripList(rest, NOTALK_NOT_CLIENT);
+  var shortMeaningful = notalkHit(rest, NOTALK_SHORT_MEANINGFUL);
   rest = notalkStripWords(rest, NOTALK_GREETING);
   rest = notalkStripWords(rest, NOTALK_DEBRIS);
 
   // Живые слова клиента важнее машинного признака: робот мог говорить в начале записи,
   // а потом ответил настоящий клиент.
   if (rest.length > NOTALK_MEANINGFUL_CHARS) return null;
+  if (shortMeaningful) return null;
 
   // Ответила машина или трубку снял не клиент — разговора с клиентом не было, даже если
   // менеджер успел назвать цель: он говорил с автоответчиком или секретарём.

@@ -345,7 +345,7 @@ test('сбой проверки аудио двигает только её ак
 });
 
 test('неоднозначность автора завершает только исходное ожидание аудио вместе с записью сбоя', async () => {
-  for (const kind of ['author_ambiguous', 'chat_connector_unknown']) {
+  for (const kind of ['author_ambiguous', 'chat_connector_unknown', 'call_crosses_cutoff']) {
     const mock = mockPool({ triggerType: 'audio_wait', requestKey: 'audio-wait:test' });
     const saved = await persistResult(mock.pool, { ...lease, deal_id: 42, _status: 'error', _error: 'требуется проверка',
       error_kind: kind, audio_origin_stage_history_id: '101' });

@@ -38,7 +38,18 @@ export function awNonBlockingReason(call, tracked) {
       || start === null || end === null || created === null || Math.abs(start - created) > 600000) return null;
   return end > start && end - start <= AW_SHORT_UNRECORDED_MS ? 'short_unrecorded_content_unknown' : null;
 }
+export function awCallInProgress(call, loseMs, nowMs) {
+  if (String(call.PROVIDER_ID) !== 'VOXIMPLANT_CALL') return false;
+  const times = callTimes(call), start = awTime(times.start), end = awTime(times.end), created = awTime(call.CREATED);
+  if (start === null || start > nowMs || start < loseMs - AW_DAY_MS) return false;
+  if (!times.verified && (created === null || Math.abs(start - created) > 600000)) return false;
+  // COMPLETED=N бывает у плановых задач. Без ID телефонии это не доказанный
+  // текущий вызов. COMPLETED=Y, напротив, интеграция может выставить до конца.
+  if (String(call.COMPLETED) === 'N' || end === null) return /^VI_.+/.test(String(call.ORIGIN_ID || ''));
+  return String(call.COMPLETED) === 'Y' && end > nowMs;
+}
 export function awCandidate(call, loseMs, nowMs) {
+  if (awCallInProgress(call, loseMs, nowMs)) return true;
   if (String(call.PROVIDER_ID) !== 'VOXIMPLANT_CALL' || String(call.COMPLETED) !== 'Y') return false;
   var times = callTimes(call), start = awTime(times.start), end = awTime(times.end), created = awTime(call.CREATED);
   if (start === null || end === null || end <= start || end > nowMs + 60000) return false;
@@ -60,8 +71,9 @@ export function awAssess(calls, loseDate, enabledAt, saved, nowMs) {
     var c = calls[i], id = String(c.ID);
     var tracked = observations[id];
     if (!tracked && !awCandidate(c, loseMs, nowMs)) continue;
-    var available = awHasAudio(c);
-    var nonBlocking = awNonBlockingReason(c, tracked);
+    var ongoing = awCallInProgress(c, loseMs, nowMs);
+    var available = !ongoing && awHasAudio(c);
+    var nonBlocking = ongoing ? null : awNonBlockingReason(c, tracked);
     if (nonBlocking) {
       if (tracked) { tracked.non_blocking_reason = nonBlocking; tracked.last_checked_at = new Date(nowMs).toISOString(); }
       continue;
@@ -71,13 +83,16 @@ export function awAssess(calls, loseDate, enabledAt, saved, nowMs) {
       var times = callTimes(c);
       pending.push(id);
       if (!tracked) observations[id] = { activity_id: id, provider: c.PROVIDER_ID, ended_at: times.end, first_missing_at: new Date(nowMs).toISOString(), first_audio_seen_at: null };
-      Object.assign(observations[id], { started_at: times.start,
-        duration_seconds: (awTime(times.end) - awTime(times.start)) / 1000,
+      Object.assign(observations[id], { started_at: times.start, ended_at:times.end,
+        duration_seconds: awTime(times.end) === null ? null : (awTime(times.end) - awTime(times.start)) / 1000,
+        waiting_for: ongoing ? 'call_completion' : 'recording',
         recording_placeholder: Object.values(c.FILES || {}).some(isRecordingPlaceholder),
         checked_via: 'crm_activity_settings_and_files', last_checked_at: new Date(nowMs).toISOString(),
         file_ids: Object.values(c.FILES || {}).map(f => f?.id ?? f?.ID).filter(id => /^[1-9]\d*$/.test(String(id))).map(String) });
-    } else if (tracked && !tracked.first_audio_seen_at) {
-      tracked.first_audio_seen_at = new Date(nowMs).toISOString();
+    } else if (tracked) {
+      tracked.waiting_for = null;
+      tracked.last_checked_at = new Date(nowMs).toISOString();
+      if (!tracked.first_audio_seen_at) tracked.first_audio_seen_at = new Date(nowMs).toISOString();
     }
   }
   // Все отслеженные звонки должны присутствовать в текущем полном ответе.
@@ -117,7 +132,8 @@ export function planAudioWait({ stageId, callsComplete, calls, loseDate, enabled
     if (String(call.PROVIDER_ID) === 'VOXIMPLANT_CALL' && String(call.COMPLETED) === 'Y') {
       const created = awTime(call.CREATED);
       const tooOld = created !== null && created < loseMs - AW_DAY_MS - 600000;
-      if (!tooOld && (awTime(call.START_TIME) === null || awTime(call.END_TIME) === null)) return true;
+      if (!tooOld && !awCallInProgress(call, loseMs, nowMs)
+          && (awTime(call.START_TIME) === null || awTime(call.END_TIME) === null)) return true;
     }
     if (!awCandidate(call, loseMs, nowMs)) return false;
     const id = Number(call.ID);
@@ -139,7 +155,8 @@ export function planAudioWait({ stageId, callsComplete, calls, loseDate, enabled
     // для нового анализа каждый отслеженный звонок должен присутствовать
     // в свежем ответе и иметь запись либо явное неблокирующее основание.
     const trackedAvailable = Object.keys(saved.observations || {}).every(id =>
-      calls.some(call => String(call.ID) === id && (awHasAudio(call) || awNonBlockingReason(call, saved.observations[id]))));
+      calls.some(call => String(call.ID) === id && !awCallInProgress(call, loseMs, nowMs)
+        && (awHasAudio(call) || awNonBlockingReason(call, saved.observations[id]))));
     if (assessment.state === 'ready' && trackedAvailable) return { action: 'analyze', queue: null };
     // Повтор без новых записей не должен создавать ещё один pipeline_error
     // или заменять прежний вердикт: прежний цикл уже дал конечный результат.
@@ -157,11 +174,14 @@ export function planAudioWait({ stageId, callsComplete, calls, loseDate, enabled
     };
   }
   if (assessment.state === 'expired') {
+    const ongoing = assessment.queue.pending_calls.some(id => assessment.queue.observations[id]?.waiting_for === 'call_completion');
     const pending = assessment.queue.pending_calls.map(id => {
       const seconds = assessment.queue.observations[id]?.duration_seconds;
-      return '#' + id + (Number.isFinite(seconds) ? ' (' + seconds + ' сек)' : '');
+      return '#' + id + (Number.isFinite(seconds) ? ' (' + seconds + ' сек)' : '')
+        + (assessment.queue.observations[id]?.waiting_for === 'call_completion' ? ' — окончание не подтверждено' : '');
     }).join(', ');
-    const reason = 'За 24 часа повторных проверок не удалось получить запись: CRM-дела ' + pending
+    const reason = 'За 24 часа повторных проверок не удалось '
+      + (ongoing ? 'подтвердить окончание звонка и готовность записи' : 'получить запись') + ': CRM-дела ' + pending
       + '. Проверены ссылки и вложения CRM-дел. Это срок ожидания приложения, а не измеренная задержка загрузки файла.'
       + ' Содержание разговоров неизвестно; оценка действий менеджера не выносилась.';
     return {
@@ -172,7 +192,7 @@ export function planAudioWait({ stageId, callsComplete, calls, loseDate, enabled
       classification: { summary: reason, exact_reason: reason },
       multi_agent_analysis: {
         verdict: 'недостаточно_данных',
-        verdict_reason_short: 'не получена запись звонка',
+        verdict_reason_short: ongoing ? 'не подтверждено окончание звонка' : 'не получена запись звонка',
         exact_reason: reason,
         final_comment: reason,
         manager_mistakes: [],

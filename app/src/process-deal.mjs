@@ -20,9 +20,13 @@ import { ambiguousProcessingOnly } from './calls/transcript-quality.mjs';
 import { supportsSttAttempts, verifiedAudioHash } from './stt-client.mjs';
 import { getRoleSessionContextScope } from './worker/role-session-context.mjs';
 
-function blockedTemporalScope(collection, audioWait, source, reason) {
+function blockedTemporalScope(collection, audioWait, source, reason, code) {
   const sources = { ...collection._sources, [source]: { ...collection._sources[source], complete: false, error: reason } };
-  return { status: 'blocked', collection, audioWait, pipelineGate: pgDecide({ sources }) };
+  const gate = pgDecide({ sources });
+  // Получение той же полной записи снова не разрешит порядок реплик относительно
+  // отказа. Не запускаем бесконечные проверки аудио при неизменной границе.
+  if (code === 'call_crosses_cutoff') Object.assign(gate,{kind:code,final:true});
+  return { status: 'blocked', collection, audioWait, pipelineGate:gate };
 }
 
 /** Обрабатывает одну сделку без записи в БД и без внешних уведомлений. */
@@ -123,7 +127,7 @@ export async function processDeal({
   // чтобы ранее отслеженный звонок не был ошибочно признан исчезнувшим.
   let temporal = null;
   if (savedAudioWait === null) {
-    temporal = scopeCollectionAtLose(collected, { screenshots });
+    temporal = scopeCollectionAtLose(collected, { screenshots, forAudioWait:true });
     if (temporal.error) return blockedTemporalScope(collected, null, temporal.error.source, temporal.error.reason);
   }
   let audioWaitCalls = temporal ? temporal.collection.raw.calls : collected.raw.calls;
@@ -150,8 +154,11 @@ export async function processDeal({
 
   // audio-wait получает неизменённый полный набор, чтобы не повредить уже
   // сохранённые ожидания. Судье и распознаванию — только события до отказа.
-  temporal ||= scopeCollectionAtLose(collected, { screenshots });
-  if (temporal.error) return blockedTemporalScope(collected, audioWait, temporal.error.source, temporal.error.reason);
+  // Облегчённая граница выше предназначена только для очереди. После ожидания
+  // обязательно повторяем строгую проверку: поздние слова не становятся прошлым.
+  const finalScope = scopeCollectionAtLose(temporal?.collection ?? collected, { screenshots });
+  if (finalScope.error) return blockedTemporalScope(collected, audioWait, finalScope.error.source, finalScope.error.reason, finalScope.error.code);
+  temporal ||= finalScope;
   let stageLeaseLost = false;
   const checkStageLease = async () => {
     if (stageLeaseLost) throw new PrejudgeStageError();
