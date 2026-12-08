@@ -164,7 +164,7 @@ export function createApplication({ pool, bitrixBaseUrl, polzaKey, applicationTo
             checks.stt = 'ok';
           }
           if (name === 'worker') checks.delivery_review = result?.reviewStatus || 'error';
-          if (!sttUnavailable) checks[name] = result?.status === 'retry_pending' ? 'error' : 'ok';
+          if (!sttUnavailable) checks[name] = ['retry_pending','partial'].includes(result?.status) ? 'error' : 'ok';
           lastFailureKinds.delete(name);
           updateReadiness();
         } catch (error) {
@@ -289,7 +289,7 @@ export function createApplication({ pool, bitrixBaseUrl, polzaKey, applicationTo
         else { inbox = makeInbox(pool, { applicationToken, domain, memberId, liveEnabledAt }); await inbox.assertConfig(); }
         if (state !== 'starting') return { status: 'stopping' };
         bitrix = makeBitrix({ baseUrl: bitrixBaseUrl, fetchImpl, limiter: bitrixLimiter });
-        runtime = await prepare({ pool, bitrixBaseUrl, polzaKey, fetchImpl, bitrixLimiter,
+        runtime = await prepare({ pool, bitrixBaseUrl, polzaKey, fetchImpl, bitrixLimiter, onDiagnostic:diagnostic,
           ...(pilotMode ? {deliveryMode:'pilot65',pilotEnabledAt:liveEnabledAt} : {}) });
         if (state !== 'starting') return { status: 'stopping' };
         // HTTP-прослойка отслеживает запись даже если клиент оборвал соединение.

@@ -6,11 +6,13 @@ import { runNightlyCycle } from './retry/coordinator.mjs';
 import { checkRuntime } from './server.mjs';
 import { pollPilotRefusals } from './pilot/live-poll.mjs';
 import { validateLiveConfig } from './live/index.mjs';
+import { createPilotPollStore } from './pilot/poll-store.mjs';
+import { pollErrorCode } from './pilot/poll-diagnostics.mjs';
 
 /** Явная подготовка runtime. Не подключается к БД и не запускает расписания. */
 export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimiter, deliveryMode = 'production', pilotEnabledAt = null, fetchImpl = globalThis.fetch,
   startStt = startSttService, checkTools = checkRuntime, makeDependencies = createWorkerDependencies,
-  loadText = path => readFile(path, 'utf8') }) {
+  loadText = path => readFile(path, 'utf8'), onDiagnostic = () => {} }) {
   const [judgePrompt, writerPrompt] = await Promise.all([
     loadText(new URL('../prompts/judge.md', import.meta.url)),
     loadText(new URL('../prompts/writer.md', import.meta.url)),
@@ -23,6 +25,8 @@ export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimi
     const dependencies = makeDependencies({ pool, bitrixBaseUrl, polzaKey,
       sttUrl: stt.address, sttKey: stt.key, tempRoot: stt.tempRoot, judgePrompt, writerPrompt, fetchImpl, bitrixLimiter, deliveryMode, pilotEnabledAt });
     const active = new Set();
+    const pollStore = createPilotPollStore(pool);
+    const diagnostic = value => { try { onDiagnostic(value); } catch { /* только наблюдение */ } };
     let closing = false;
     let drainPromise;
     function run(action) {
@@ -42,8 +46,22 @@ export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimi
       }),
       pollPilot: () => {
         if (deliveryMode !== 'pilot65' || !pilotEnabledAt) throw new Error('Пилот не включён');
-        return run(async () => { await validateLiveConfig(pool,pilotEnabledAt);
-          return pollPilotRefusals({bitrix:dependencies.bitrix,queue:dependencies.queue,enabledAt:pilotEnabledAt}); });
+        return run(async () => {
+          await validateLiveConfig(pool,pilotEnabledAt);
+          const id = await pollStore.start(), started = Date.now();
+          try {
+            const result = await pollPilotRefusals({bitrix:dependencies.bitrix,queue:dependencies.queue,
+              enabledAt:pilotEnabledAt,findKnown:pollStore.findKnown,
+              onIssue:issue => pollStore.issue(id,issue)});
+            await pollStore.finish(id,result,Date.now()-started);
+            diagnostic({event:'pilot_poll_completed',run_id:id,...result,errors:result.errors.slice(0,20)});
+            return result;
+          } catch (error) {
+            await pollStore.fail(id,error,Date.now()-started);
+            diagnostic({event:'pilot_poll_failed',run_id:id,code:pollErrorCode(error)});
+            throw error;
+          }
+        });
       },
       nightly: nowMs => run(() => runNightlyCycle({ pool, queue: dependencies.queue, bitrix: dependencies.bitrix, nowMs })),
       async close({ graceMs = 25000 } = {}) {

@@ -38,6 +38,18 @@ function fakeTimers() {
     fire(id) { const item = pending.get(id); assert.ok(item); pending.delete(id); item.fn(); },
   };
 }
+test('частичная ошибка пилотного опроса видна в готовности и снимается следующим успешным проходом',async()=>{
+ const timers=fakeTimers();let status='partial';
+ const app=createApplication({pool:{async query(){return {rows:[{matches:true}]};}},pilotMode:true,
+  liveEnabledAt:'2026-11-12T00:00:00.000Z',bitrixBaseUrl:'fixture',polzaKey:'fixture',intervals:{inbox:777}}, {
+  timers,inspectAudioOriginSchema:async()=>{},createBitrixClient:()=>({}),inspectInbox:async()=>false,inspectDelivery:async()=>false,
+  prepareRuntime:async()=>({pollPilot:async()=>({status}),tick:async()=>{},close:async()=>({status:'drained'})}),
+ });
+ await app.start();for(const [id,timer] of [...timers.pending])if(timer.ms===0)timers.fire(id);
+ await flush();await flush();assert.equal(app.getReadiness().checks.inbox,'error');
+ status='ok';for(const [id,timer] of [...timers.pending])if(timer.ms===777)timers.fire(id);
+ await flush();await flush();assert.equal(app.getReadiness().checks.inbox,'ok');await app.stop();
+});
 class Response extends EventEmitter {
   constructor() { super(); this.headersSent = false; this.destroyed = false; this.headers = {}; }
   setHeader(name, value) { this.headers[name] = value; }
