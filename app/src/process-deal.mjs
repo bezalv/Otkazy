@@ -2,6 +2,7 @@ import { collectDeal } from './collect/index.mjs';
 import { normalizeCommunications, TemporalScopeError } from './collect/normalize.mjs';
 import { scopeCollectionAtLose } from './collect/temporal-scope.mjs';
 import { planAudioWait } from './audio-wait/index.mjs';
+import { readRecentRecordingNames } from './calls/recording-metadata.mjs';
 import { transcribeCalls } from './calls/index.mjs';
 import { buildJournal } from './analysis/journal.mjs';
 import { buildCommunicationAnalytics } from './analysis/communication-analytics.mjs';
@@ -125,10 +126,18 @@ export async function processDeal({
     temporal = scopeCollectionAtLose(collected, { screenshots });
     if (temporal.error) return blockedTemporalScope(collected, null, temporal.error.source, temporal.error.reason);
   }
+  let audioWaitCalls = temporal ? temporal.collection.raw.calls : collected.raw.calls;
+  try {
+    audioWaitCalls = await readRecentRecordingNames(audioWaitCalls,{resolveFile,loseDate:collected.deal_data.lose_date,nowMs:evaluatedAt});
+    if(temporal)temporal.collection.raw.calls=audioWaitCalls;
+    else collected.raw.calls=audioWaitCalls;
+  } catch {
+    return {status:'error',collection:{...collected,_error:'Не удалось проверить готовность файла записи звонка'}};
+  }
   const audioWait = planAudioWait({
     stageId: collected.deal_data.stage_id,
     callsComplete: collected._sources.calls.complete,
-    calls: temporal ? temporal.collection.raw.calls : collected.raw.calls,
+    calls: audioWaitCalls,
     loseDate: collected.deal_data.lose_date,
     enabledAt: audioWaitEnabledAt,
     saved: savedAudioWait,

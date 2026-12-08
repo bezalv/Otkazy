@@ -74,7 +74,7 @@ function stageMatches(deal, rows, dealId, stageId, transitionId, cutoff) {
  * доказательства полноты истории, ни включения обработки здесь нет.
  */
 export function createGeneralSessionVerifier({ client, lookupSession, dealId, transitionId,
-  stageId = 'C23:LOSE', purpose = 'role_inference' } = {}) {
+  stageId = 'C23:LOSE', purpose = 'role_inference', allowHistorical = false } = {}) {
   const boundDeal = numeric(dealId), boundTransition = numeric(transitionId);
   if (!client || typeof client.request !== 'function' || typeof lookupSession !== 'function'
       || !boundDeal || !boundTransition || typeof stageId !== 'string' || !/^C\d+:LOSE$/.test(stageId)
@@ -146,7 +146,11 @@ export function createGeneralSessionVerifier({ client, lookupSession, dealId, tr
       const chatList = await read('imopenlines.crm.chat.get', chatBody);
       if (!expectedChat(chatList?.result, chat, purpose, originalLine.entity)) return null;
       const current = (await history({ CHAT_ID: Number(chat) }, 'CHAT_ID', chat))?.result;
-      if (line(current, chat)?.entity !== originalLine.entity || !historiesMatch(input.history, current, chat, session)) return null;
+      const currentSession = numeric(current?.sessionId);
+      const historical = currentSession !== session;
+      if (numeric(current?.chatId) !== chat || !currentSession || line(current, chat)?.entity !== originalLine.entity
+          || (historical ? !(allowHistorical === true && purpose === 'session_identity')
+            : !historiesMatch(input.history, current, chat, session))) return null;
 
       const found = await lookupSession(Object.freeze({ deal_id: deal, chat_id: chat, session_id: session,
         line_id: config, cutoff: new Date(cutoff).toISOString() }));
@@ -162,20 +166,27 @@ export function createGeneralSessionVerifier({ client, lookupSession, dealId, tr
       }
 
       const direct = (await history({ SESSION_ID: Number(session) }, 'SESSION_ID', session))?.result;
+      const rechecked = historical ? (await history({ SESSION_ID: Number(session) }, 'SESSION_ID', session))?.result : null;
       const last = (await history({ CHAT_ID: Number(chat) }, 'CHAT_ID', chat))?.result;
       if (line(direct, chat)?.entity !== originalLine.entity || line(last, chat)?.entity !== originalLine.entity
-          || !historiesMatch(input.history, direct, chat, session) || !historiesMatch(input.history, last, chat, session)) return null;
+          || !historiesMatch(input.history, direct, chat, session)
+          || (historical ? (line(rechecked, chat)?.entity !== originalLine.entity
+            || !historiesMatch(input.history, rechecked, chat, session)
+            || !historiesMatch(current, last, chat, currentSession))
+            : !historiesMatch(input.history, last, chat, session))) return null;
       const finalChats = await read('imopenlines.crm.chat.get', chatBody);
       const finalDeal = await read('crm.deal.get', dealBody);
       const finalStages = await stageHistory();
       if (!expectedChat(finalChats?.result, chat, purpose, originalLine.entity) || !stageMatches(finalDeal, finalStages, boundDeal, stageId, boundTransition, cutoff)
           || snapshot(input.history) !== hash) return null;
 
-      return { kind: 'verified_fallback_session_v1', deal_id: deal, chat_id: chat, session_id: session,
+      return { kind: historical ? 'verified_historical_session_v1' : 'verified_fallback_session_v1', deal_id: deal, chat_id: chat, session_id: session,
         line_id: config, cutoff: new Date(cutoff).toISOString(), history_sha256: hash,
         session_created_at: record.dateCreate,
         checks: { chat_bound_to_deal: true, session_matches_chat: true, session_matches_line: true,
-          session_crm_matches_deal: true, direct_session_history_matches: true, current_chat_history_matches: true } };
+          session_crm_matches_deal: true, direct_session_history_matches: true,
+          current_chat_history_matches: !historical,
+          ...(historical ? { rechecked_session_history_matches:true, current_chat_identity_matches:true } : {}) } };
     } catch { return null; }
   };
 }

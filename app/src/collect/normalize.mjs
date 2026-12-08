@@ -8,6 +8,7 @@ import { ambiguousProcessingOnly } from '../calls/transcript-quality.mjs';
 import { PrejudgeStageError } from '../persistence/prejudge.mjs';
 import { isMissedCallSystemMessage } from '../system-chat.mjs';
 import { needsVerifiedCallTiming, verifiedCallTiming } from './call-timing.mjs';
+import { isRecordingPlaceholder } from '../calls/recording-placeholder.mjs';
 
 export class TemporalScopeError extends Error {
   constructor(source, reason) { super(reason); this.source = source; }
@@ -82,7 +83,8 @@ function userRole(user) {
 }
 
 function confirmedBitrixManager(user) {
-  return user?.active === true && user.connector === false && user.extranet === false
+  // Блокировка учётной записи не меняет автора старого сообщения.
+  return typeof user?.active === 'boolean' && user.connector === false && user.extranet === false
     && typeof user.externalAuthId === 'string' && user.externalAuthId.trim().length > 0
     && user.externalAuthId.trim().toLowerCase() !== 'imconnector';
 }
@@ -239,7 +241,9 @@ async function verifyFallback({ collection, session, chatId, meta, verifyFallbac
   const current = historySnapshot(history);
   const checks = proof?.checks;
   const created = strictTime(proof?.session_created_at);
-  if (!proof || typeof proof !== 'object' || Array.isArray(proof) || proof.kind !== 'verified_fallback_session_v1'
+  const historical = trustedRole && explicitSession === sessionId && proof?.kind === 'verified_historical_session_v1'
+    && checks?.rechecked_session_history_matches === true && checks?.current_chat_identity_matches === true;
+  if (!proof || typeof proof !== 'object' || Array.isArray(proof) || (!historical && proof.kind !== 'verified_fallback_session_v1')
       || safeId(proof.deal_id) !== deal || safeId(proof.chat_id) !== chat
       || safeId(proof.session_id) !== sessionId || safeId(proof.line_id) !== line
       || strictTime(proof.cutoff) !== cutoff || proof.history_sha256 !== snapshot.sha256
@@ -247,7 +251,7 @@ async function verifyFallback({ collection, session, chatId, meta, verifyFallbac
       || !checks || typeof checks !== 'object' || Array.isArray(checks)
       || checks.chat_bound_to_deal !== true || checks.session_matches_chat !== true
       || checks.session_matches_line !== true || checks.session_crm_matches_deal !== true
-      || checks.direct_session_history_matches !== true || checks.current_chat_history_matches !== true
+      || checks.direct_session_history_matches !== true || (!historical && checks.current_chat_history_matches !== true)
       || current?.sha256 !== snapshot.sha256 || session.history !== history || (collection.silent !== true && !trustedRole)
       || collection.raw.chats.filter(item => safeId(item?.CHAT_ID) === chat).length !== 1
       || JSON.stringify(collection.raw.chats.find(item => safeId(item?.CHAT_ID) === chat)) !== chatSnapshot
@@ -305,6 +309,22 @@ export function verifiedInferenceGroupForVerifier(events, scope, verifier) {
   return events.every(event => verifiedFallbackEvents.get(event)?.verifier === verifier);
 }
 
+// Несколько полных сессий одного чата можно классифицировать одним запросом.
+// Каждая сессия сохраняет собственное подтверждение; чужие чаты и частичные
+// наборы сообщений не становятся доверенными из-за объединения.
+export function verifiedInferenceConversation(events, scope, verifier) {
+  if (!Array.isArray(events) || !events.length || new Set(events).size !== events.length) return false;
+  const chat = safeId(events[0]?.chat_id), groups = new Map();
+  if (!chat) return false;
+  for (const event of events) {
+    const binding = verifiedFallbackEvents.get(event);
+    if (!binding || safeId(event.chat_id) !== chat || (verifier && binding.verifier !== verifier)) return false;
+    if (!groups.has(binding.members)) groups.set(binding.members, []);
+    groups.get(binding.members).push(event);
+  }
+  return [...groups.values()].every(group => verifiedInferenceGroup(group, scope));
+}
+
 export function verifiedInferenceVoice(event, { dealId, cutoff, cache } = {}) {
   return verifiedVoiceEvents.has(event)
     && verifiedInferenceSession(event, { dealId, cutoff, cache }) !== null;
@@ -326,7 +346,7 @@ function callEvent(call) {
     task_id: 'activity:' + call.ID, _historical_task_state_unknown: true, _historical_plan_only: true,
   };
   const audioUrl = call.SETTINGS?.RECORD_URL || null;
-  const files = fileList(call.FILES).map(file => ({
+  const files = fileList(call.FILES).filter(file => !isRecordingPlaceholder(file)).map(file => ({
     name: file.name || file.NAME,
     url: file.urlDownload || file.URL_DOWNLOAD || file.url || null,
     size: file.size || file.SIZE,

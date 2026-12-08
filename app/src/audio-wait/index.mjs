@@ -1,4 +1,11 @@
-// Чистая логика ожидания. Встраивается в ноды скриптом bench/build-audio-wait.mjs.
+import { verifiedCallTiming } from '../collect/call-timing.mjs';
+import { isRecordingPlaceholder } from '../calls/recording-placeholder.mjs';
+
+// Логика ожидания кодового приложения; исходные CRM-даты не изменяются.
+const callTimes = call => {
+  const timing = verifiedCallTiming(call);
+  return { start:timing?.start ?? call.START_TIME, end:timing?.end ?? call.END_TIME, verified:!!timing };
+};
 // Окно кандидатов относительно перехода в отказ: сутки, поскольку более старые
 // отсутствующие файлы уже не объясняются обнаруженной задержкой в несколько часов.
 export const AW_DAY_MS = 86400000;
@@ -16,7 +23,7 @@ export function awTime(value) {
 export function awHasAudio(call) {
   if (call.SETTINGS && call.SETTINGS.RECORD_URL) return true;
   return Object.values(call.FILES || {}).some(function (f) {
-    return !!(f && (f.urlDownload || f.URL_DOWNLOAD || f.url));
+    return !!(f && !isRecordingPlaceholder(f) && (f.urlDownload || f.URL_DOWNLOAD || f.url));
   });
 }
 export function awNonBlockingReason(call, tracked) {
@@ -33,10 +40,10 @@ export function awNonBlockingReason(call, tracked) {
 }
 export function awCandidate(call, loseMs, nowMs) {
   if (String(call.PROVIDER_ID) !== 'VOXIMPLANT_CALL' || String(call.COMPLETED) !== 'Y') return false;
-  var start = awTime(call.START_TIME), end = awTime(call.END_TIME), created = awTime(call.CREATED);
+  var times = callTimes(call), start = awTime(times.start), end = awTime(times.end), created = awTime(call.CREATED);
   if (start === null || end === null || end <= start || end > nowMs + 60000) return false;
   // Запланированное CRM-дело с напоминанием не является записью реального звонка.
-  if (created !== null && Math.abs(start - created) > 600000) return false;
+  if (!times.verified && created !== null && Math.abs(start - created) > 600000) return false;
   return end >= loseMs - AW_DAY_MS;
 }
 export function awAssess(calls, loseDate, enabledAt, saved, nowMs) {
@@ -61,10 +68,12 @@ export function awAssess(calls, loseDate, enabledAt, saved, nowMs) {
     }
     if (tracked) delete tracked.non_blocking_reason;
     if (!available) {
+      var times = callTimes(c);
       pending.push(id);
-      if (!tracked) observations[id] = { activity_id: id, provider: c.PROVIDER_ID, ended_at: c.END_TIME, first_missing_at: new Date(nowMs).toISOString(), first_audio_seen_at: null };
-      Object.assign(observations[id], { started_at: c.START_TIME,
-        duration_seconds: (awTime(c.END_TIME) - awTime(c.START_TIME)) / 1000,
+      if (!tracked) observations[id] = { activity_id: id, provider: c.PROVIDER_ID, ended_at: times.end, first_missing_at: new Date(nowMs).toISOString(), first_audio_seen_at: null };
+      Object.assign(observations[id], { started_at: times.start,
+        duration_seconds: (awTime(times.end) - awTime(times.start)) / 1000,
+        recording_placeholder: Object.values(c.FILES || {}).some(isRecordingPlaceholder),
         checked_via: 'crm_activity_settings_and_files', last_checked_at: new Date(nowMs).toISOString(),
         file_ids: Object.values(c.FILES || {}).map(f => f?.id ?? f?.ID).filter(id => /^[1-9]\d*$/.test(String(id))).map(String) });
     } else if (tracked && !tracked.first_audio_seen_at) {

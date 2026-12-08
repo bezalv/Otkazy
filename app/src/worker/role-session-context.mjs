@@ -32,7 +32,7 @@ export function createRoleSessionContext({ client, dealId, transitionId, cutoff,
   }
   const start = new Date(startMs).toISOString(), end = new Date(cutoffMs).toISOString();
   const chats = new Set(), sessions = new Set(), lines = new Set();
-  let reads = 0, active = false, budgetExhausted = false;
+  let reads = 0, active = false, budgetExhausted = false, target = null;
 
   // Допускаются только методы, используемые verifier и lookup. Чаты и линии
   // открываются лишь по ответам текущего привязанного запроса к Битриксу.
@@ -82,11 +82,21 @@ export function createRoleSessionContext({ client, dealId, transitionId, cutoff,
         }
       }
     }
+    if (method === 'imopenlines.v2.Session.list' && Array.isArray(response?.result?.sessions) && target) {
+      // Старую сессию разрешаем читать только после её обнаружения в списке
+      // той же линии с явной CRM-привязкой. Полноту списка проверит lookup.
+      for (const row of response.result.sessions) {
+        if (numeric(row?.id) === target.session && numeric(row.chatId) === target.chat
+            && chats.has(target.chat) && numeric(row.configId) === target.line
+            && lines.has(target.line) && String(row.crmEntityType).toLowerCase() === 'deal'
+            && numeric(row.crmEntityId) === deal) sessions.add(target.session);
+      }
+    }
     return response;
   }});
   const lookup = createSessionLookup({ client: reader, from: start, maxPages, signal });
   const verifier = createGeneralSessionVerifier({ client: reader, lookupSession: lookup,
-    dealId: deal, transitionId: transition, purpose: 'session_identity' });
+    dealId: deal, transitionId: transition, purpose: 'session_identity', allowHistorical:true });
   const context = Object.freeze({
     async verify(input) {
       // Границы задаёт только доверенный вызывающий код, а не снимок истории.
@@ -96,8 +106,9 @@ export function createRoleSessionContext({ client, dealId, transitionId, cutoff,
         // Пока идут сетевые чтения, вызывающий не может подменить идентификаторы
         // или историю, для которой выдано возвращаемое доказательство.
         const snapshot = structuredClone(input);
+        target = {session:numeric(snapshot.session_id),chat:numeric(snapshot.chat_id),line:numeric(snapshot.line_id)};
         return await verifier(snapshot);
-      } catch { return null; } finally { active = false; }
+      } catch { return null; } finally { active = false; target = null; }
     },
     stats() { return Object.freeze({ reads, budget_exhausted: budgetExhausted }); },
   });

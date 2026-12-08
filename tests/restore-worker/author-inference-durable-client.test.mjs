@@ -51,24 +51,26 @@ function harness({ sessionContext, reserve, preSend, finish, checkLease, respons
 }
 const cutoff='2026-01-01T00:01:00.000Z';
 const infer = (client,communications) => inferChatRoles({communications,client,cutoff,dealId:'42'});
-async function verifiedRows(family='Wazzup', attachment=false) {
+async function verifiedRows(family='Wazzup', attachment=false, sessionCount=1) {
   const code=family==='Wappi'?'opaque':'wz_test';
   const history={chatId:1,sessionId:2,chat:{1:{entityId:`${code}|9|client|user`}},
     users:{55:family==='Wappi'?{}:{connector:true}},files:{},message:{50:{id:50,senderid:55,date:'2026-01-01T00:00:01Z',text:'Сообщение'}}};
   if(attachment){history.files={77:{id:77,type:'image',name:'sample.jpg'}};history.message[50].params={FILE_ID:[77]};}
-  const bitrix={async request(method){
+  const histories=Array.from({length:sessionCount},(_,i)=>({...structuredClone(history),sessionId:2+i,
+    message:{[50+i]:{...structuredClone(history.message[50]),id:50+i,date:`2026-01-01T00:00:0${i+1}Z`}}}));
+  const bitrix={async request(method,body){
     if(method==='crm.deal.get')return {result:{ID:'42',STAGE_ID:'C23:LOSE'}};
     if(method==='crm.stagehistory.list')return {result:{items:[{ID:'101',STAGE_ID:'C23:LOSE',CREATED_TIME:cutoff}]}};
     if(method==='imopenlines.crm.chat.get')return {result:[{CHAT_ID:1,CONNECTOR_ID:code,CONNECTOR_TITLE:family}]};
-    if(method==='imopenlines.session.history.get')return {result:structuredClone(history)};
-    if(method==='imopenlines.v2.Session.list')return {result:{sessions:[{id:2,chatId:1,configId:9,crmEntityType:'deal',crmEntityId:'42',dateCreate:'2026-01-01T00:00:00Z'}],hasNextPage:false}};
+    if(method==='imopenlines.session.history.get')return {result:structuredClone(body.SESSION_ID?histories.find(h=>h.sessionId===body.SESSION_ID):histories.at(-1))};
+    if(method==='imopenlines.v2.Session.list')return {result:{sessions:histories.map(h=>({id:h.sessionId,chatId:1,configId:9,crmEntityType:'deal',crmEntityId:'42',dateCreate:'2026-01-01T00:00:00Z'})),hasNextPage:false}};
     throw Error('unexpected method');
   }};
   const scope=createRoleSessionContext({client:bitrix,dealId:'42',transitionId:'101',cutoff,from:'2025-12-01T00:00:00Z'});
   const collection={_status:'pending_normalization',deal_id:'42',silent:true,deal_data:{lose_date:cutoff},
     _sources:Object.fromEntries(['calls','openlines','comments','tasks'].map(k=>[k,{complete:true}])),
-    raw:{calls:[],comments:[],tasks:[],chats:[{CHAT_ID:1,CONNECTOR_ID:code,CONNECTOR_TITLE:family}],sessions:[{chat_id:1,history}]}};
-  const rows=(await normalizeCommunications({collection,verifyFallbackSession:scope.verify})).deal_data.communications;
+    raw:{calls:[],comments:[],tasks:[],chats:[{CHAT_ID:1,CONNECTOR_ID:code,CONNECTOR_TITLE:family}],sessions:histories.map(history=>({chat_id:1,session_id:history.sessionId,history}))}};
+  const rows=(await normalizeCommunications({collection,verifyFallbackSession:scope.verify,roleSessionContext:scope})).deal_data.communications;
   contexts.set(rows,scope);return rows;
 }
 async function verifiedRequest() {
@@ -93,6 +95,18 @@ test('рабочий адаптер принимает подтверждённ�
     const output=await infer(h.client,input);
     assert.equal(h.sent,1);assert.equal(output.stats.resolved,1);
     assert.equal(output.communications[0]._role_source,'semantic_inference');
+  }
+});
+
+test('четыре старые сессии одного чата проходят одним запросом с сохранением индивидуальных подтверждений',async()=>{
+  for(const family of ['Wazzup','Wappi']){
+    const input=await verifiedRows(family,false,4);
+    const response=result(input.map((_,i)=>({id:`m00${i+1}`,role:'client',impact:'not_applicable'})));
+    const h=harness({sessionContext:contexts.get(input),response});
+    const output=await infer(h.client,input);
+    assert.equal(h.sent,1,family);assert.equal(output.stats.resolved,4,family);
+    assert.equal(output.stats.unresolved,0);assert.equal(output.stats.model_calls,1);
+    assert.deepEqual(output.communications.map(x=>x.inference_session_id),['2','3','4','5']);
   }
 });
 test('неподтверждённый резерв, неизвестный COMMIT и чужая роль не отправляют запрос',async()=>{

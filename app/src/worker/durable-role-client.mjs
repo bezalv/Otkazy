@@ -1,6 +1,6 @@
 // Отдельный opt-in протокол. Не создаёт ledger, не открывает соединение и не
 // подключён к рабочей очереди. Очередь должна передать проверенный scope.
-import { verifiedInferenceGroupForVerifier, verifiedInferenceContent } from '../collect/normalize.mjs';
+import { verifiedInferenceConversation, verifiedInferenceContent } from '../collect/normalize.mjs';
 import { chatMillisTimestamp } from '../time-precision.mjs';
 import { isCanonicalRoleInferenceRequest, isValidRoleInferenceResponse } from '../analysis/chat-role-inference.mjs';
 import { getRoleSessionContextScope } from './role-session-context.mjs';
@@ -30,7 +30,7 @@ export function createDurableRoleClient({ ledger, sessionContext, transport, che
   let closed = false, busy = false, pending = null, validation = null;
 
   function entriesForVerifiedGroup(body, group) {
-    if (!Array.isArray(group) || !group.length || !verifiedInferenceGroupForVerifier(group, scope, sessionContext.verify)
+    if (!Array.isArray(group) || !group.length || !verifiedInferenceConversation(group, scope, sessionContext.verify)
         || !body || !Array.isArray(body.messages) || body.messages.length !== 2
         || body.messages[1]?.role !== 'user' || typeof body.messages[1]?.content !== 'string') return null;
     const dated = group.map((item, index) => ({item,index,time:instant(item?.date)}));

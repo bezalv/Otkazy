@@ -1,4 +1,4 @@
-import { verifiedInferenceSession, verifiedInferenceGroup, verifiedInferenceContent } from '../collect/normalize.mjs';
+import { verifiedInferenceSession, verifiedInferenceGroup, verifiedInferenceConversation, verifiedInferenceContent } from '../collect/normalize.mjs';
 import { trustNeutralReaction } from './chat-role-trust.mjs';
 import { chatMillisTimestamp } from '../time-precision.mjs';
 
@@ -206,7 +206,19 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
     if (!sessions.has(key)) sessions.set(key, []);
     sessions.get(key).push({ item, index });
   }
+  // Рабочий ограниченный клиент объединяет только полностью подтверждённые
+  // сессии того же чата. Это даёт модели контекст между обращениями и не
+  // расходует отдельный запрос на каждый короткий диалог. Лимиты неизменны.
+  const groups = [], batches = new Map();
   for (const group of sessions.values()) {
+    const items = group.map(x=>x.item), scope = {dealId,cutoff};
+    if (client?.requireVerifiedSession !== true || !verifiedInferenceGroup(items,scope)) { groups.push(group); continue; }
+    const key = JSON.stringify([items[0].chat_id,items[0].connector_id,items[0].connector_family]);
+    const batch = batches.get(key), merged = batch ? [...batch,...group] : group;
+    if (batch && merged.length <= MAX_MESSAGES && merged.reduce((n,x)=>n+(x.item.text?.length||0),0) <= MAX_CHARS) batch.push(...group);
+    else { groups.push(group); batches.set(key,group); }
+  }
+  for (const group of groups) {
     const candidates = group.filter(({ item }) => ambiguous(item));
     if (!candidates.length) continue;
     stats.candidate_sessions++;
@@ -237,7 +249,7 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
     // независимого подтверждения той же сессии — включая Wazzup с явным ID.
     const requireVerified = client?.requireVerifiedSession === true;
     const completeVerifiedGroup = !(isWappi || hasVerifiedMember || requireVerified)
-      || verifiedInferenceGroup(group.map(x => x.item), { dealId, cutoff });
+      || (requireVerified ? verifiedInferenceConversation : verifiedInferenceGroup)(group.map(x => x.item), { dealId, cutoff });
     const seen = new Set(), entries = [];
     let invalid = !completeVerifiedGroup || (!isWazzup && !isWappi)
       || (isWazzup && eligible.some(({item}) => item.connector_family === 'wappi' || item._wappi_author_ambiguous === true))
@@ -274,7 +286,7 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
       const freshCache = new Map();
       return communications.length === originalItems.length
         && !communications.some((item, i) => item !== originalItems[i])
-        && verifiedInferenceGroup(group.map(x => x.item), { dealId, cutoff })
+        && (requireVerified ? verifiedInferenceConversation : verifiedInferenceGroup)(group.map(x => x.item), { dealId, cutoff })
         && !group.some(({item}) => verifiedInferenceSession(item, { dealId, cutoff, cache: freshCache }) !== bitrixId(item.inference_session_id));
     };
     // Учитываем попытку до вызова: исключение клиента не освобождает бюджет.

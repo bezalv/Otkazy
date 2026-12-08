@@ -97,3 +97,20 @@ test('ошибки параметров и отмена до вызова не �
   const context=createRoleSessionContext({...f.options,signal:controller.signal});
   assert.equal(await context.verify(f.input),null);assert.equal(f.state.calls.length,0);
 });
+
+test('историческая сессия проверяется отдельно от последней, другая CRM-связь и изменённый текст блокируются',async()=>{
+  for(const failure of [null,'binding','text','current']){
+    const f=fixture(),base=f.options.client.request;let direct=0,latest=0;
+    const recent={...structuredClone(f.state.history),sessionId:99,message:{90:{id:90,text:'Новый диалог',date:'2026-10-28T00:00:00Z'}}};
+    if(failure==='binding')f.state.record.crmEntityId='1';
+    f.options.client={async request(method,body){
+      if(method==='imopenlines.session.history.get' && body.CHAT_ID){latest++;const h=structuredClone(recent);if(failure==='current'&&latest===2)h.message[90].text='Изменено';return {result:h};}
+      const response=await base(method,body);
+      if(method==='imopenlines.session.history.get' && body.SESSION_ID){direct++;if(failure==='text'&&direct===2)response.result.message[50].text='Изменено';}
+      return response;
+    }};
+    const proof=await createRoleSessionContext(f.options).verify(f.input);
+    if(failure)assert.equal(proof,null,failure);
+    else {assert.equal(proof?.kind,'verified_historical_session_v1');assert.equal(proof.checks.current_chat_history_matches,false);assert.equal(proof.checks.rechecked_session_history_matches,true);assert.equal(direct,2);}
+  }
+});

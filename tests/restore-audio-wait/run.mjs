@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { awAssess, awCandidate, awHasAudio, awTime, planAudioWait, queueStateAfterAnalysis } from '../../app/src/audio-wait/index.mjs';
+import { attachVerifiedCallTiming } from '../../app/src/collect/call-timing.mjs';
+import { isRecordingPlaceholder } from '../../app/src/calls/recording-placeholder.mjs';
 
 const now = Date.parse('2026-11-01T10:00:00Z');
 const iso = ms => new Date(ms).toISOString();
@@ -210,4 +212,20 @@ test('доступная запись открывает анализ, очер�
   assert.equal(queueStateAfterAnalysis(plan, 'error'), null);
   assert.equal(queueStateAfterAnalysis({ action: 'analyze', queue: null }, 'processed'), null);
   assert.equal(queueStateAfterAnalysis({ action: 'expired', queue: saved }, 'processed'), null);
+});
+
+test('заглушка MANGO не является готовой записью; ожидание использует подтверждённое время разговора',()=>{
+  const placeholder={id:71,name:Buffer.from('1:234:567:890').toString('base64')+'_dummy.mp3',url:'https://example.test/placeholder'};
+  assert.equal(isRecordingPlaceholder(placeholder),true);
+  assert.equal(isRecordingPlaceholder({name:'customer_dummy.mp3'}),false);
+  const raw={...call,START_TIME:iso(now+3600000),END_TIME:iso(now+7200000),FILES:[placeholder]};
+  const timed=attachVerifiedCallTiming(raw,[{ID:91,CRM_ACTIVITY_ID:raw.ID,RECORD_FILE_ID:71,CALL_START_DATE:call.START_TIME,CALL_DURATION:60}]);
+  assert.equal(awHasAudio(timed),false);
+  const waiting=assess([timed]);assert.equal(waiting.state,'waiting');
+  assert.equal(waiting.queue.observations[123].recording_placeholder,true);
+  assert.equal(waiting.queue.observations[123].duration_seconds,60);
+  assert.equal(waiting.queue.observations[123].started_at,call.START_TIME);
+  const ready={...timed,FILES:[{...placeholder,name:'conversation.mp3'}]};
+  assert.equal(assess([ready],{...waiting.queue,state:'waiting'}).state,'ready');
+  assert.equal(awHasAudio({...raw,FILES:[placeholder,{url:'https://example.test/real',name:'record.mp3'}]}),true);
 });

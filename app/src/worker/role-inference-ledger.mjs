@@ -123,7 +123,7 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
       job:result.rows[0],dealId:deal,loseDate:exactCutoff,stageHistoryId:transition,
     })) return null;
     const remainingMs = Number(result.rows[0].remaining_ms);
-    return Number.isFinite(remainingMs) && remainingMs > 0 ? { remainingMs, sampledAt } : null;
+    return Number.isFinite(remainingMs) && remainingMs > 0 ? { remainingMs, sampledAt, triggerType:result.rows[0].trigger_type } : null;
   }
   async function lockScope(connection, create = false) {
     if (create) await connection.query(`INSERT INTO public.lost_role_inference_scopes (deal_id,stage_history_id)
@@ -132,12 +132,24 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
       WHERE deal_id=$1::bigint AND stage_history_id=$2 FOR UPDATE`, [deal, transition]);
     return locked.rows.length === 1;
   }
+  async function reviewedPreviousJobs(connection, attempts, lease) {
+    const previous = attempts.filter(row=>row.job_id !== jobId.toLowerCase());
+    if (!previous.length) return true;
+    // Явный ручной пересчёт после исправления допускает только известные,
+    // завершённые ответы прежних заданий. Неизвестный POST, смена процесса
+    // текущего задания и автоматический повтор по-прежнему блокируются.
+    if (lease?.triggerType !== 'manual' || previous.some(row=>row.state !== 'settled')) return false;
+    const ids=[...new Set(previous.map(row=>row.job_id))];
+    const jobs=await connection.query('SELECT id::text,status FROM public.lost_processing_jobs WHERE id=ANY($1::uuid[])',[ids]);
+    return jobs.rows.length === ids.length && jobs.rows.every(row=>ids.includes(row.id) && row.status==='done');
+  }
   const ledger = Object.freeze({
     scope() { return scope; },
     async reserve() {
       return exclusively(async () => {
         const reserved = await transaction(async connection => {
-          if (!await lockLease(connection)) return { status:'lease_lost' };
+          const lease = await lockLease(connection);
+          if (!lease) return { status:'lease_lost' };
           if (!await lockScope(connection, true)) throw new Error('Область перехода не заблокирована');
           const crossScope = await connection.query(`SELECT EXISTS (
             SELECT 1 FROM public.lost_role_inference_attempts WHERE job_id=$1::uuid
@@ -146,13 +158,13 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
           const found = await connection.query(`SELECT job_id::text,attempt_no,lease_token::text,run_id::text,state
             FROM public.lost_role_inference_attempts WHERE deal_id=$1::bigint AND stage_history_id=$2
             ORDER BY job_id,attempt_no`, [deal, transition]);
-          const attempts = found.rows;
+          const allAttempts = found.rows, attempts = allAttempts.filter(row=>row.job_id===jobId.toLowerCase());
         // Не только незавершённый запрос, но и смена процесса или аренды
         // требует сверки: прежние ответы и их роль не восстанавливаются.
-          if (attempts.length > 3 || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
+          if (allAttempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,lease) || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
               || Number(row.attempt_no) !== i + 1 || !STATES.has(row.state) || row.state !== 'settled'
               || row.lease_token !== leaseToken.toLowerCase() || row.run_id !== runId)) return { status:'needs_review' };
-          if (attempts.length === 3) return { status:'limit_reached' };
+          if (allAttempts.length === 3) return { status:'limit_reached' };
           const next = attempts.length + 1;
           const inserted = await connection.query(`INSERT INTO public.lost_role_inference_attempts
             (job_id,attempt_no,deal_id,stage_history_id,lease_token,run_id,state,created_at,finished_at)
@@ -184,8 +196,9 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
           const found = await connection.query(`SELECT job_id::text,attempt_no,lease_token::text,run_id::text,state
             FROM public.lost_role_inference_attempts WHERE deal_id=$1::bigint AND stage_history_id=$2
             ORDER BY job_id,attempt_no`, [deal, transition]);
-          const attempts = found.rows;
-          if (attempts.length !== attemptNo || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
+          const allAttempts = found.rows, attempts = allAttempts.filter(row=>row.job_id===jobId.toLowerCase());
+          if (allAttempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,sampled)
+              || attempts.length !== attemptNo || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
               || Number(row.attempt_no) !== i + 1 || row.lease_token !== leaseToken.toLowerCase()
               || row.run_id !== runId || row.state !== (i === attemptNo - 1 ? 'reserved' : 'settled'))) {
             return {status:'needs_review'};
