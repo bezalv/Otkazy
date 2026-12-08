@@ -75,7 +75,7 @@ function strictProofChecks(parsed, prepared) {
         const fact=metric ? null : facts.get(ref);
         if (fact?.actor === 'unknown' && ['client_statement','manager_statement'].includes(item.proof_type)
             && ['call_transcript','chat','chat_voice_transcript','screenshot_chat'].includes(fact.source)
-            && fact.unknown_role_nonmaterial !== 'semantic_inference') {
+            && fact.unknown_role_nonmaterial !== 'semantic_inference' && fact.unknown_author_reaction !== true) {
           add(path,'proof_unknown_actor','Слова участника с неизвестной ролью нельзя приписывать стороне');
         }
       }

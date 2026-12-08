@@ -2,6 +2,7 @@ import { detectNoConversation } from './no-conversation.mjs';
 import { hasChatAttachments } from './chat-attachments.mjs';
 import { isMissedCallSystemMessage } from '../system-chat.mjs';
 import { partialCallObservations } from './partial-call.mjs';
+import { isTrustedUnattributedReaction } from './chat-role-trust.mjs';
 
 // Перенос детерминированной ноды из выгрузки n8n от 19.10.2026.
 export function assembleFacts(input, judgeSystemPrompt) {
@@ -335,6 +336,7 @@ for (var i = 0; i < comms.length; i++) {
       ...(c._role_source === 'semantic_inference' ? { role_source: 'semantic_inference' } : {}),
       ...(c._unknown_role_nonmaterial === 'semantic_inference' && actor === 'unknown'
         ? { unknown_role_nonmaterial: 'semantic_inference' } : {}),
+      ...(actor === 'unknown' && isTrustedUnattributedReaction(c) ? { unknown_author_reaction: true } : {}),
       ts: ts, channel: c.channel || null, author_name: c.author_name || null,
       content: txt
     });

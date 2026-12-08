@@ -51,8 +51,8 @@ function validateProofs(judge, facts, metrics) {
     warnings.push({ path: 'facts_packet', issue: 'Авторство части сообщений определено предположительно по контексту', severity: 'warning' });
   }
   if (facts.some((fact) => fact?.actor === 'unknown' && fact?.source === 'chat'
-      && fact?.unknown_role_nonmaterial === 'semantic_inference')) {
-    warnings.push({ path: 'facts_packet', issue: 'Автор короткой реакции неизвестен; несущественность оценена по контексту',
+      && (fact?.unknown_role_nonmaterial === 'semantic_inference' || fact?.unknown_author_reaction === true))) {
+    warnings.push({ path: 'facts_packet', issue: 'Автор короткой реакции неизвестен; реакция не может служить доказательством действий стороны',
       severity: 'warning', code: 'unknown_nonmaterial_present' });
   }
   for (const category of ['manager_mistakes', 'key_signals', 'risk_factors']) {
@@ -81,7 +81,7 @@ function validateProofs(judge, facts, metrics) {
           }
           if (!fact) {
             issue = `fact_id ${id} не существует`;
-          } else if (fact.actor === 'unknown' && fact.unknown_role_nonmaterial === 'semantic_inference'
+          } else if (fact.actor === 'unknown' && (fact.unknown_role_nonmaterial === 'semantic_inference' || fact.unknown_author_reaction === true)
             && fact.source === 'chat') {
             issue = `proof_type=${item.proof_type}, а ${id} — реакция с неизвестным автором; её нельзя использовать как доказательство`;
             issueCode = 'unknown_nonmaterial_as_statement';

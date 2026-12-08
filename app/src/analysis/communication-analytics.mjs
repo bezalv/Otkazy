@@ -2,6 +2,7 @@ import { detectNoConversation } from './no-conversation.mjs';
 import { partialCallObservations } from './partial-call.mjs';
 import { hasChatAttachments } from './chat-attachments.mjs';
 import { isMissedCallSystemMessage } from '../system-chat.mjs';
+import { isTrustedUnattributedReaction } from './chat-role-trust.mjs';
 
 // Перенос детерминированной ноды из выгрузки n8n от 19.10.2026.
 export function buildCommunicationAnalytics(input, referenceTime = new Date()) {
@@ -176,6 +177,9 @@ var unknownPct = chats.length > 0 ? Math.round(chatUnknown.length / chats.length
 if (unknownPct > 50 && chats.length > 0) dataWarnings.push(chatUnknown.length + '/' + chats.length + ' unknown author');
 var nonmaterialUnknownCount = chatUnknown.filter(function(c) { return c.data._unknown_role_nonmaterial === 'semantic_inference'; }).length;
 if (nonmaterialUnknownCount > 0) dataWarnings.push('Автор ' + nonmaterialUnknownCount + ' сообщений неизвестен; модель предположила их несущественность, метрики сторон могут быть не определены');
+var unattributedReactionCount = chatUnknown.filter(function(c) { return isTrustedUnattributedReaction(c.data); }).length;
+if (unattributedReactionCount > 0) dataWarnings.push('Автор ' + unattributedReactionCount + ' реакций неизвестен; они не подтверждают согласие или отказ, зависимые метрики сторон не определены');
+nonmaterialUnknownCount += unattributedReactionCount;
 // Роли, восстановленные моделью из смысла, — оценки, а не технически
 // подтверждённые участники. Метрики ниже, которые используют сторону, тоже
 // зависят от этих оценок. Обычные анализы не получают дополнительных полей.
@@ -209,7 +213,7 @@ if (nonmaterialUnknownCount > 0) {
     analytics.chats_unanswered_by_client = null;
     unknownAffectedMetrics.push('chats_unanswered_by_manager', 'chats_unanswered_by_client');
   }
-  analytics.chat_unknown_nonmaterial = { source: 'semantic_inference', count: nonmaterialUnknownCount,
+  analytics.chat_unknown_nonmaterial = { source: unattributedReactionCount > 0 ? 'unknown_author_reaction' : 'semantic_inference', count: nonmaterialUnknownCount,
     affected_metrics: unknownAffectedMetrics };
 }
 var L = [];
