@@ -162,6 +162,8 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
   const stats = { candidate_sessions: 0, resolved: 0, unresolved: 0, skipped_sessions: 0, failed_sessions: 0,
     excluded_after_cutoff: 0, invalid_cutoff: false, model_calls: 0, budget_exhausted_sessions: 0,
     actual_models: null, model_unavailable_calls: 0, usage: null, usage_complete: null, nonmaterial_unknown: 0 };
+  stats.skip_reasons = {};
+  const skipped = reason => { stats.skipped_sessions++; stats.skip_reasons[reason]=(stats.skip_reasons[reason]||0)+1; };
   const models = new Set(), totals = Object.fromEntries(USAGE_FIELDS.map(key => [key, 0]));
   let usageComplete = true, scopedTransportStopped = false;
   function collectMetadata(response) {
@@ -226,7 +228,7 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
     // содержать необходимый контекст. Такой диалог нельзя безопасно усечь.
     const dated = group.map(entry => ({ ...entry, timestamp: parseTime(entry.item.date) }));
     if (dated.some(entry => entry.timestamp === null)) {
-      stats.skipped_sessions++; stats.unresolved += candidates.length; continue;
+      skipped('invalid_timestamp'); stats.unresolved += candidates.length; continue;
     }
     const afterCutoff = dated.filter(entry => entry.timestamp > cutoffTime);
     const afterCandidates = afterCutoff.filter(({ item }) => ambiguous(item));
@@ -270,11 +272,11 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
     entries.sort((a, b) => a.timestamp - b.timestamp || a.index - b.index);
     // Одновременно пришедшие сообщения не образуют проверенного порядка.
     if (entries.some((entry, i) => i && entry.timestamp === entries[i - 1].timestamp)) invalid = true;
-    if (invalid) { stats.skipped_sessions++; stats.unresolved += eligibleCandidates.length; continue; }
+    if (invalid) { skipped(!completeVerifiedGroup ? 'unverified_session' : 'invalid_context'); stats.unresolved += eligibleCandidates.length; continue; }
     // Опциональный ограниченный транспорт запечатывается при неизвестном или
     // некорректном результате. Не продолжать другие сессии этой же попытки:
     // иначе новое логическое обращение могло бы стать ещё одним платным POST.
-    if (scopedTransportStopped) { stats.skipped_sessions++; stats.unresolved += eligibleCandidates.length; continue; }
+    if (scopedTransportStopped) { skipped('transport_stopped'); stats.unresolved += eligibleCandidates.length; continue; }
     if (stats.model_calls >= MAX_MODEL_CALLS) {
       stats.budget_exhausted_sessions++; stats.unresolved += eligibleCandidates.length; continue;
     }

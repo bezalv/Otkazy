@@ -1,4 +1,5 @@
 import { buildBitrixComment } from './comment.mjs';
+import { describePipelineError } from './pipeline-error.mjs';
 import { createHash } from 'node:crypto';
 
 const productionRecipients = [65, 26175, 19601];
@@ -64,7 +65,7 @@ export function createDelivery(pool, client, { now = () => Date.now(), mode = 'p
 
   function notificationMessage(row) {
     if (pilot && row.pipeline_error) {
-      const category = /распознав|транскриб/i.test(row.pipeline_error) ? 'ошибка распознавания записи' : 'ошибка обработки данных';
+      const category = describePipelineError(row.pipeline_error);
       return `⚠️ Отказы: разбор не завершён\nСделка #${row.deal_id}\nПричина: ${category}. Вердикт не вынесен; требуется проверка.\nhttps://dinalnsk.bitrix24.ru/crm/deal/details/${row.deal_id}/`;
     }
     const judge = row.ai_judge_json;

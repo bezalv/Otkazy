@@ -15,6 +15,14 @@ const transport = () => ({ physical_requests_started:1,responses_received:1,in_f
 const evidence = () => [{session:'session_1',messages:[{id:'m001',ts:'2026-01-01T00:00:00Z',
   predicted_role:'client',effective_role:'client',source:'semantic_inference',impact:'not_applicable',nonmaterial_unknown:false}]}];
 
+test('причины пропуска сессий сохраняются после повторной проверки без произвольных ошибок',()=>{
+  const s=stats();s.skipped_sessions=2;s.skip_reasons={unverified_session:2,SECRET:'PRIVATE',invalid_context:-1};
+  const value=sanitizeRoleInferenceMetadata(s,transport(),evidence(),{ledger});
+  assert.deepEqual(value.skip_reasons,{unverified_session:2});
+  assert.deepEqual(revalidateRoleInferenceMetadata(value,binding),value);
+  assert.doesNotMatch(JSON.stringify(value),/SECRET|PRIVATE/);
+});
+
 test('сохраняет только безопасные числа и псевдонимы, не раскрывая текст, даты, ошибки и идентификаторы',()=>{
   const s=stats(),t=transport(),e=evidence();
   s.private='SECRET_PRIVATE_CHAT';s.usage.hidden='SECRET_USAGE';t.error='SECRET_PROVIDER';

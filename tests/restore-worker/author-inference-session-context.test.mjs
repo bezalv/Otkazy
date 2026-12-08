@@ -13,7 +13,7 @@ function fixture() {
     history_sha256:digest(history),history };
   const state = { calls:[], history, transition:'321', connector:'wz_test',title:'Wazzup',
     record:{id:34,chatId:12,configId:9,crmEntityType:'deal',crmEntityId:'127114',dateCreate:'2026-10-27T00:00:00Z'},
-    changed:false,truncated:false };
+    changed:false,truncated:false,windowStart:from,windowEnd:cutoff };
   const client = { async request(method, body) {
     state.calls.push({method,body:structuredClone(body)});
     if (method === 'crm.deal.get') return {result:{ID:'127114',STAGE_ID:'C23:LOSE'}};
@@ -25,7 +25,7 @@ function fixture() {
       const h=structuredClone(state.history);if(state.changed)h.message[50].text='Изменено';return {result:h};
     }
     if (method === 'imopenlines.v2.Session.list') {
-      assert.equal(body.configId,9); assert.equal(body.dateCreateFrom,from); assert.equal(body.dateCreateTo,cutoff);
+      assert.equal(body.configId,9); assert.equal(body.dateCreateFrom,state.windowStart); assert.equal(body.dateCreateTo,state.windowEnd);
       assert.equal(body.limit,200); assert.equal(body.offset,0);
       return {result:{sessions:state.truncated?Array.from({length:200},(_,i)=>({...state.record,id:100+i})):[state.record],
         hasNextPage:state.truncated}};
@@ -112,5 +112,34 @@ test('историческая сессия проверяется отдель�
     const proof=await createRoleSessionContext(f.options).verify(f.input);
     if(failure)assert.equal(proof,null,failure);
     else {assert.equal(proof?.kind,'verified_historical_session_v1');assert.equal(proof.checks.current_chat_history_matches,false);assert.equal(proof.checks.rechecked_session_history_matches,true);assert.equal(direct,2);}
+  }
+});
+
+test('переписка старше года подтверждается в окне её дат с прежней проверкой перехода и CRM-связи',async()=>{
+  for(const failure of [null,'binding','text','truncated']){
+    const f=fixture(),base=f.options.client.request;
+    const messageDate='2024-11-25T14:09:55+03:00';
+    f.state.history.message[50].date=messageDate;
+    f.state.record.dateCreate='2024-11-25T11:00:00Z';
+    f.input.history_sha256=digest(f.input.history);
+    f.state.windowEnd='2024-11-25T11:09:55.000Z';
+    f.state.windowStart=new Date(Date.parse(f.state.windowEnd)-366*86400000).toISOString();
+    if(failure==='binding')f.state.record.crmEntityId='1';
+    if(failure==='truncated')f.state.truncated=true;
+    const recent={...structuredClone(f.state.history),sessionId:99,message:{90:{id:90,text:'Новый диалог',date:'2026-10-28T00:00:00Z'}}};
+    let direct=0;
+    f.options.client={async request(method,body){
+      if(method==='imopenlines.session.history.get'&&body.CHAT_ID)return {result:structuredClone(recent)};
+      const response=await base(method,body);
+      if(method==='imopenlines.session.history.get'&&body.SESSION_ID){direct++;if(failure==='text'&&direct===2)response.result.message[50].text='Подмена';}
+      return response;
+    }};
+    const proof=await createRoleSessionContext({...f.options,maxPages:1}).verify(f.input);
+    if(failure)assert.equal(proof,null,failure);
+    else {
+      assert.equal(proof?.kind,'verified_historical_session_v1');
+      assert.equal(proof.cutoff,cutoff);assert.equal(direct,2);
+      assert.ok(f.state.calls.some(c=>c.method==='imopenlines.v2.Session.list'));
+    }
   }
 });

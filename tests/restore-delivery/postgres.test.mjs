@@ -344,4 +344,23 @@ test('состояния доставки после транзакции рез
     assert.deepEqual(await pilot.deliver(jobId(26),lease),{state:'done'});assert.equal(sent.length,1);
     assert.equal((await row(26)).notify_state,'skipped');
   });
+  await t.test('конкретные причины ошибок доставляются только владельцу без URL провайдера и комментариев',async()=>{
+    const sent=[];
+    const pilot=createDelivery(pool,{async request(method,body,options){
+      assert.equal(method,'im.notify.system.add');assert.equal(body.USER_ID,65);
+      assert.equal(await options.beforeSend(),true);sent.push(body.MESSAGE);return {result:42};
+    }},{mode:'pilot65'});
+    for(const [i,error,expected] of [
+      [31,'не определён автор сообщения чата: требуется проверка источника (4)',/кто написал сообщения.*4/],
+      [32,'технический сбой распознавания: звонок 1724826 — обнаружена только фраза ожидания обработки',/заглушка телефонии/],
+      [33,'Сбой анализа: не удалось автоматически подтвердить технический отказ',/основания отказа нашей компании/],
+      [34,'технический сбой распознавания: звонок 1724826 https://private.invalid/key',/расшифровку звонка 1724826/],
+      [35,'SECRET https://private.invalid/key',/внутренняя ошибка/],
+    ]){
+      await add(i);await db.query('UPDATE lost_deal_analyses SET pipeline_error=$1,ai_judge_json=NULL,ai_verdict=NULL WHERE id=$2',[error,i]);
+      assert.deepEqual(await pilot.deliver(jobId(i),lease),{state:'done'});
+      assert.equal((await row(i)).comment_state,'skipped');
+      assert.match(sent.at(-1),expected);assert.doesNotMatch(sent.at(-1),/private\.invalid|SECRET/);
+    }
+  });
 });

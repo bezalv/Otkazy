@@ -9,6 +9,7 @@ const IMPACTS = new Set(['not_applicable', 'material_or_unclear', 'not_material'
 const COUNTS = ['candidate_sessions', 'resolved', 'unresolved', 'skipped_sessions', 'failed_sessions',
   'excluded_after_cutoff', 'budget_exhausted_sessions', 'nonmaterial_unknown'];
 const USAGE = ['prompt_tokens', 'completion_tokens', 'total_tokens'];
+const SKIP_REASONS = ['invalid_timestamp','unverified_session','invalid_context','transport_stopped'];
 const count = (value, max = 1_000_000) => Number.isSafeInteger(value) && value >= 0 && value <= max;
 // Маркер живёт только в процессе; JSON-копия или подмена не становится
 // подтверждённой телеметрией. Храним канонический безопасный снимок.
@@ -52,8 +53,11 @@ export function sanitizeRoleInferenceMetadata(stats, transport, evidence, { ledg
   if (!evidenceValid) safeEvidence = [];
   const evidenceComplete = evidenceValid && provenCalls && stats.failed_sessions === 0
     && evidence.length === stats.model_calls;
+  const skips = Object.fromEntries(SKIP_REASONS.filter(key=>count(stats.skip_reasons?.[key]) && stats.skip_reasons[key]>0)
+    .map(key=>[key,stats.skip_reasons[key]]));
   const result = {
     ...Object.fromEntries(COUNTS.map(key => [key, stats[key]])),
+    ...(Object.keys(skips).length ? {skip_reasons:skips} : {}),
     model_calls:stats.model_calls,
     physical_requests_started:transport.physical_requests_started,
     responses_received:transport.responses_received,
@@ -84,7 +88,7 @@ export function revalidateRoleInferenceMetadata(input, binding) {
         || typeof v.evidence_for_model_calls_complete !== 'boolean' || v.cost_rub !== null) return null;
     const stats = { ...Object.fromEntries(COUNTS.map(key => [key,v[key]])), model_calls:v.model_calls,
       model_unavailable_calls:v.models_complete ? 0 : 1, actual_models:v.models,
-      usage_complete:v.usage_complete, usage:v.usage };
+      usage_complete:v.usage_complete, usage:v.usage, skip_reasons:v.skip_reasons };
     const transport = { physical_requests_started:v.physical_requests_started,
       responses_received:v.responses_received, in_flight:false, uncertain_outcome:v.uncertain_outcome };
     const safe = sanitizeRoleInferenceMetadata(stats,transport,v.evidence,{ledger});
