@@ -69,15 +69,27 @@ test('до трёх подтверждённых последовательны�
   assert.deepEqual(Object.keys(rows[0]).sort(),['attempt_no','created_at','deal_id','finished_at','job_id','lease_token','run_id','stage_history_id','state']);
 });
 
-test('явный ручной пересчёт после завершённого задания сохраняет общий лимит и журнал прежних ответов',enabled,async t=>{
+test('явный ручной пересчёт имеет лимит три запроса и сохраняет журнал завершённых прежних ответов',enabled,async t=>{
   const {db,pool}=await fixture(t),first=createRoleInferenceLedger(pool,binding);
-  assert.equal((await first.reserve()).status,'reserved');await first.finish(1,'settled');
+  for(const n of [1,2,3]){assert.equal((await first.reserve()).status,'reserved');await first.finish(n,'settled');}
   await db.query("UPDATE lost_processing_jobs SET status='done' WHERE id=$1",[job]);
   await db.query(`INSERT INTO lost_processing_jobs VALUES ($1,42,$3,'manual:repair','manual','processing',$2,clock_timestamp()+interval '1 hour')`,[other,lease,binding.cutoff]);
   const replay=createRoleInferenceLedger(pool,{...binding,jobId:other});
-  for(const n of [1,2]){assert.deepEqual(await replay.reserve(),{status:'reserved',attempt_no:n});assert.equal((await replay.preSend(n)).status,'allowed');await replay.finish(n,'settled');}
+  for(const n of [1,2,3]){assert.deepEqual(await replay.reserve(),{status:'reserved',attempt_no:n});assert.equal((await replay.preSend(n)).status,'allowed');await replay.finish(n,'settled');}
   assert.equal((await replay.reserve()).status,'limit_reached');
-  assert.equal((await db.query('SELECT count(*)::int n FROM lost_role_inference_attempts')).rows[0].n,3);
+  assert.equal((await db.query('SELECT count(*)::int n FROM lost_role_inference_attempts')).rows[0].n,6);
+});
+test('завершённое старое задание не разрешает автоматический повтор или ручной повтор неизвестного POST',enabled,async t=>{
+  for(const [trigger,state] of [['live','settled'],['manual','unknown']]) {
+    const {db,pool}=await fixture(t),first=createRoleInferenceLedger(pool,binding);
+    await first.reserve();await first.finish(1,state);
+    await db.query("UPDATE lost_processing_jobs SET status='done' WHERE id=$1",[job]);
+    const key=trigger==='live'?'bitrix24:deal-stage-history:123':'manual:repair';
+    await db.query(`INSERT INTO lost_processing_jobs VALUES ($1,42,$3,$4,$5,'processing',$2,clock_timestamp()+interval '1 hour')`,[other,lease,binding.cutoff,key,trigger]);
+    const replay=createRoleInferenceLedger(pool,{...binding,jobId:other});
+    assert.deepEqual(await replay.reserve(),{status:'needs_review'});
+    assert.equal((await db.query('SELECT count(*)::int n FROM lost_role_inference_attempts')).rows[0].n,1);
+  }
 });
 test('scope неизменяем, нормализован в UTC и не содержит аренды или ключей',()=>{
   const pool={connect(){}}, ledger=createRoleInferenceLedger(pool,{...binding,cutoff:'2026-10-28T12:35:03+07:00'});

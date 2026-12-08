@@ -6,6 +6,21 @@ import { runPilotCommand } from '../../app/src/pilot/command.mjs';
 const LOSE='2026-10-28T05:35:03.000Z';
 const message=()=>({ '12':{id:'12',senderid:'34',date:'2026-10-27T04:00:00Z',text:'PRIVATE_CONTENT',params:{FILE_ID:[]}} });
 const history=()=>({sessionId:80,chatId:100,chat:{'100':{entityId:'wazzup|71|chat1|user1'}},message:message()});
+
+test('онлайн-состояние сотрудника не меняет историческое авторство, но его идентичность проверяется',()=>{
+  const first=history();first.users={'34':{id:34,name:'Менеджер',active:true,connector:false,extranet:false,
+    externalAuthId:'socservices',status:'online',idle:false,lastActivityDate:'2026-12-08T09:00:00Z',
+    mobileLastDate:false,desktopLastDate:'2026-12-08T09:00:00Z'}};
+  const second=structuredClone(first);Object.assign(second.users['34'],{status:'away',idle:'2026-12-08T09:01:00Z',
+    lastActivityDate:'2026-12-08T09:01:00Z',mobileLastDate:'2026-12-08T09:01:00Z',desktopLastDate:false});
+  assert.equal(historiesMatch(first,second,100,80),true);
+  for(const [key,value] of [['id',35],['name','Другой'],['active',false],['connector',true],['extranet',true],['externalAuthId','imconnector']]){
+    const changed=structuredClone(second);changed.users['34'][key]=value;
+    assert.equal(historiesMatch(first,changed,100,80),false,key);
+  }
+  const changed=structuredClone(second);changed.message['12'].senderid='35';
+  assert.equal(historiesMatch(first,changed,100,80),false);
+});
 const record=()=>({id:80,chatId:100,configId:71,crmEntityType:'DEAL',crmEntityId:127114,
   dateCreate:'2026-10-27T00:00:00Z',dateClose:'2026-10-29T00:00:00Z'});
 function fixture({pages,recordValue=record(),historyMutate,stageDate=LOSE,chatList,throwMethod}={}) {

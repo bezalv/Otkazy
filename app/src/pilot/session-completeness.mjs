@@ -87,7 +87,7 @@ export function historiesMatch(first,second,chatId,sessionId) {
   const chat=numericId(chatId),session=numericId(sessionId);
   if(!chat||!session||numericId(first?.chatId)!==chat||numericId(second?.chatId)!==chat
       ||numericId(first?.sessionId)!==session||numericId(second?.sessionId)!==session)return false;
-  // Сравниваем все поля сообщений, users и files: отдельные алиасы автора,
+  // Сравниваем все поля сообщений, автора и files: отдельные алиасы автора,
   // отсутствие поля и значение 0 различаются. Порядок ключей объекта не важен.
   // Необычные значения или чрезмерный ответ не считаются совпадением.
   function snapshot(history) {
@@ -116,6 +116,19 @@ export function historiesMatch(first,second,chatId,sessionId) {
     try {
       const relevant={message:history.message};
       for(const key of ['users','files'])if(Object.hasOwn(history,key))relevant[key]=history[key];
+      // Битрикс возвращает текущее присутствие сотрудника даже в истории
+      // годичной давности. Его lastActivityDate меняется во время пагинации
+      // и не означает изменения сообщения или автора (108629, 08.12.2026).
+      // Все остальные поля, набор участников и сведения вложений сохраняем.
+      const users=history.users;
+      const plain=value=>value && typeof value==='object' && !Array.isArray(value)
+        && (Object.getPrototypeOf(value)===Object.prototype || Object.getPrototypeOf(value)===null);
+      if(plain(users)) {
+        const presence=new Set(['status','idle','lastActivityDate','mobileLastDate','desktopLastDate']);
+        relevant.users=Object.fromEntries(Object.entries(users).map(([id,user])=>[id,
+          plain(user)
+            ? Object.fromEntries(Object.entries(user).filter(([key])=>!presence.has(key))) : user]));
+      }
       return canonical(relevant);
     } catch {return null;}
   }

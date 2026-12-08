@@ -161,10 +161,14 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
           const allAttempts = found.rows, attempts = allAttempts.filter(row=>row.job_id===jobId.toLowerCase());
         // Не только незавершённый запрос, но и смена процесса или аренды
         // требует сверки: прежние ответы и их роль не восстанавливаются.
-          if (allAttempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,lease) || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
+          if (attempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,lease) || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
               || Number(row.attempt_no) !== i + 1 || !STATES.has(row.state) || row.state !== 'settled'
               || row.lease_token !== leaseToken.toLowerCase() || row.run_id !== runId)) return { status:'needs_review' };
-          if (allAttempts.length === 3) return { status:'limit_reached' };
+          // Три запроса на одно выполнение. Отдельно разрешённый ручной
+          // пересчёт после исправления не теряет бюджет из-за завершённых
+          // прежних запусков; их журнал не удаляется. Автоповтор, unknown,
+          // reserved и незавершённое старое задание отсекаются выше.
+          if (attempts.length === 3) return { status:'limit_reached' };
           const next = attempts.length + 1;
           const inserted = await connection.query(`INSERT INTO public.lost_role_inference_attempts
             (job_id,attempt_no,deal_id,stage_history_id,lease_token,run_id,state,created_at,finished_at)
@@ -197,7 +201,7 @@ export function createRoleInferenceLedger(pool, { jobId, leaseToken, dealId, sta
             FROM public.lost_role_inference_attempts WHERE deal_id=$1::bigint AND stage_history_id=$2
             ORDER BY job_id,attempt_no`, [deal, transition]);
           const allAttempts = found.rows, attempts = allAttempts.filter(row=>row.job_id===jobId.toLowerCase());
-          if (allAttempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,sampled)
+          if (attempts.length > 3 || !await reviewedPreviousJobs(connection,allAttempts,sampled)
               || attempts.length !== attemptNo || attempts.some((row, i) => row.job_id !== jobId.toLowerCase()
               || Number(row.attempt_no) !== i + 1 || row.lease_token !== leaseToken.toLowerCase()
               || row.run_id !== runId || row.state !== (i === attemptNo - 1 ? 'reserved' : 'settled'))) {
