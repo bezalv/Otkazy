@@ -7,6 +7,7 @@ import { persistResult, lookupOperation, loadResumableResult } from '../../app/s
 import { enqueueDueAudioChecks } from '../../app/src/audio-wait/scheduler.mjs';
 import { createDelivery } from '../../app/src/delivery/index.mjs';
 import { factoryResult } from '../../app/src/rules/factory-result.mjs';
+import { CLOSURE_POLICY_VERSION } from '../../app/src/rules/closure-policy.mjs';
 
 const pglitePath = resolve('tmp/pgtest/node_modules/@electric-sql/pglite/dist/index.js');
 const schema = readFileSync('tests/restore-persistence/synthetic-schema.sql', 'utf8');
@@ -69,7 +70,7 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
       await persistResult(pool,{...outcome.analysis,operation_id:operation(3001),lease_token:leaseToken,
         deal_id:43001,deal_data:card,_status:'processed',silent:true});
       const row=(await db.query('SELECT prompt_version,ai_verdict,ai_probability,ai_recovery_probability,ai_recoverable_now FROM lost_deal_analyses WHERE deal_id=43001')).rows[0];
-      assert.deepEqual(row,{prompt_version:'v3.0-20261208',ai_verdict:'правомерен',ai_probability:null,ai_recovery_probability:null,ai_recoverable_now:null});
+      assert.deepEqual(row,{prompt_version:CLOSURE_POLICY_VERSION,ai_verdict:'правомерен',ai_probability:null,ai_recovery_probability:null,ai_recoverable_now:null});
       assert.equal((await db.query('SELECT count(*)::int AS n FROM lost_deal_communications WHERE deal_id=43001')).rows[0].n,0);
     });
 

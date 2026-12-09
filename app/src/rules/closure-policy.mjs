@@ -1,7 +1,7 @@
 import { detectNoConversation } from '../analysis/no-conversation.mjs';
 import { partialCallObservations } from '../analysis/partial-call.mjs';
 
-export const CLOSURE_POLICY_VERSION = 'v3.0-20261208';
+export const CLOSURE_POLICY_VERSION = 'v3.1-20261209';
 // ID сверены с crm.deal.userfield.list 08.12.2026.
 const FACTORY = {'3113':'Не производим','3123':'Отказано заводом'};
 export function factoryReason(deal) {
