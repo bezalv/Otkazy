@@ -124,7 +124,34 @@ export function createDelivery(pool, client, { now = () => Date.now(), mode = 'p
       }
       if (row.comment_state !== (pilot ? 'skipped' : 'ok')) throw new Error('Комментарий ещё не подтверждён');
       const judge = row.ai_judge_json;
-      const verdict = judge.verdict, closure = judge.closure_reason_class;
+      const verdict = judge.verdict;
+      // Правомерные отказы остаются в отчёте, но больше не уведомляют владельца.
+      // Проверяем и старые задания, уже получившие право на отправку до обновления.
+      if (!row.pipeline_error && verdict === 'правомерен' && ['pending', 'sending'].includes(row.notify_state)) {
+        const mark = judge[notificationKey] || {};
+        let state = 'skipped';
+        if (row.notify_state === 'sending') {
+          const states = mark.recipient_states;
+          if (!states || !Array.isArray(mark.delivered) || !Array.isArray(mark.failed)
+              || recipients.some(id => !['pending', 'sending', 'ok', 'unknown'].includes(states[id]))) {
+            state = 'unknown';
+          } else {
+            for (const id of recipients) {
+              if (states[id] === 'sending') {
+                states[id] = 'unknown';
+                mark.failed.push({ user_id: id, error: 'неоднозначный результат отправки' });
+              } else if (states[id] === 'pending') states[id] = 'skipped';
+            }
+            state = mark.delivered.length ? 'ok' : Object.values(states).includes('unknown') ? 'unknown' : 'skipped';
+          }
+        }
+        mark.status = state;
+        mark.suppressed_reason = 'lawful_refusal_notifications_disabled';
+        await db.query(`UPDATE public.lost_deal_analyses SET ai_judge_json=jsonb_set(coalesce(ai_judge_json, '{}'::jsonb), '${notificationPath}', $2::jsonb, true) WHERE id=$1`, [row.analysis_id, JSON.stringify(mark)]);
+        if (state === 'unknown') await fencedUpdate(db, jobId, lease, "notify_state='unknown', status='needs_review', lease_token=NULL, lease_until=NULL");
+        else await fencedUpdate(db, jobId, lease, "notify_state=$3", [state]);
+        return { state };
+      }
       if (row.notify_state === 'sending') {
         const notification = judge[notificationKey] || {};
         if (!notification.recipient_states || !Array.isArray(notification.delivered) || !Array.isArray(notification.failed)
@@ -144,7 +171,7 @@ export function createDelivery(pool, client, { now = () => Date.now(), mode = 'p
         return { state: 'send', message: notificationMessage(row) };
       }
       if (row.notify_state !== 'pending') return { state: row.notify_state };
-      if (!pilot && verdict !== 'неправомерен' && !(verdict === 'правомерен' && closure === 'price')) {
+      if (!pilot && verdict !== 'неправомерен') {
         await fencedUpdate(db, jobId, lease, "notify_state='skipped'");
         return { state: 'skipped' };
       }
@@ -266,6 +293,7 @@ export function createDelivery(pool, client, { now = () => Date.now(), mode = 'p
             JOIN public.lost_deal_analyses a ON a.pipeline_operation_id=j.id
             WHERE j.id=$1 AND j.lease_token=$2 AND j.status='processing'
               AND j.lease_until>clock_timestamp() AND j.notify_state='sending'
+              AND (a.pipeline_error IS NOT NULL OR a.ai_judge_json->>'verdict' IS DISTINCT FROM 'правомерен')
               AND a.ai_judge_json->'${notificationKey}'->'recipient_states'->>$3='sending'`;
       const r = await db.query(sql, action === 'comment' ? [jobId, lease] : [jobId, lease, String(userId)]);
       return r.rows.length === 1;

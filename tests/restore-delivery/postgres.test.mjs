@@ -309,7 +309,7 @@ test('состояния доставки после транзакции рез
     assert.deepEqual(notification.recipient_states, { 65: 'ok', 26175: 'sending', 19601: 'pending' });
     limiter.close();
   });
-  await t.test('пилот доставляет все вердикты только 65 и не пишет комментарий', async () => {
+  await t.test('пилот не уведомляет о правомерном отказе, остальные вердикты доставляет только 65 без комментария', async () => {
     const sent=[];
     const pilot=createDelivery(pool,{async request(method, body, options){
       assert.equal(method,'im.notify.system.add');
@@ -318,16 +318,44 @@ test('состояния доставки после транзакции рез
     }},{mode:'pilot65'});
     for (const [n,verdict] of [[21,'правомерен'],[22,'неправомерен'],[23,'недостаточно_данных']]) {
       await add(n,{verdict,closure:'other'});
-      if(n===21)await db.query("UPDATE lost_deal_analyses SET ai_judge_json=jsonb_set(ai_judge_json,'{transcription_coverage}',$1::jsonb) WHERE id=21",[JSON.stringify({unrecognized_fragments:2,calls_with_unknown_coverage:0})]);
+      if(n===22)await db.query("UPDATE lost_deal_analyses SET ai_judge_json=jsonb_set(ai_judge_json,'{transcription_coverage}',$1::jsonb) WHERE id=22",[JSON.stringify({unrecognized_fragments:2,calls_with_unknown_coverage:0})]);
       assert.deepEqual(await pilot.deliver(jobId(n),lease),{state:'done'});
       assert.equal((await row(n)).comment_state,'skipped');
       const q=await db.query("SELECT ai_judge_json->'pilot_notification' AS pilot,ai_judge_json->'notification' AS production FROM lost_deal_analyses WHERE id=$1",[n]);
-      assert.deepEqual(q.rows[0].pilot.delivered,[65]);assert.equal(q.rows[0].production,null);
+      if(n===21) {
+        assert.equal(q.rows[0].pilot.status,'skipped');
+        assert.equal((await row(n)).notify_state,'skipped');
+      } else assert.deepEqual(q.rows[0].pilot.delivered,[65]);
+      assert.equal(q.rows[0].production,null);
     }
-    assert.equal(sent.length,3);
-    assert.match(sent[0].MESSAGE,/правомерен/);assert.match(sent[0].MESSAGE,/не распознано фрагментов — 2/);assert.match(sent[2].MESSAGE,/недостаточно_данных/);
-    await add(24,{silent:true});assert.deepEqual(await pilot.deliver(jobId(24),lease),{state:'done'});assert.equal(sent.length,3);
+    assert.equal(sent.length,2);
+    assert.match(sent[0].MESSAGE,/неправомерен/);assert.match(sent[0].MESSAGE,/не распознано фрагментов — 2/);assert.match(sent[1].MESSAGE,/недостаточно_данных/);
+    await add(24,{silent:true});assert.deepEqual(await pilot.deliver(jobId(24),lease),{state:'done'});assert.equal(sent.length,2);
   });
+  for (const [n,mode] of [[40,'pilot65'],[41,'production']]) {
+    await t.test(`${mode}: правомерный отказ по цене не отправляется, результат сохраняется`,async()=>{
+      await add(n,{verdict:'правомерен',closure:'price',state:mode==='pilot65'?'pending':'ok'});
+      const d=createDelivery(pool,{async request(){assert.fail('отправка запрещена');}},{mode});
+      assert.deepEqual(await d.deliver(jobId(n),lease),{state:'done'});
+      assert.equal((await row(n)).notify_state,'skipped');
+      const result=(await db.query('SELECT ai_verdict,ai_judge_json FROM lost_deal_analyses WHERE id=$1',[n])).rows[0];
+      assert.equal(result.ai_verdict,'правомерен');assert.equal(result.ai_judge_json.closure_reason_class,'price');
+    });
+  }
+  for(const [n,recipientState,expected] of [[42,'pending','skipped'],[43,'sending','unknown'],[44,'ok','ok']]) {
+    await t.test(`старое уведомление о правомерном отказе ${recipientState}: новых отправок нет`,async()=>{
+      await add(n,{verdict:'правомерен',state:'skipped'});
+      await db.query("UPDATE lost_processing_jobs SET notify_state='sending' WHERE id=$1",[jobId(n)]);
+      await db.query("UPDATE lost_deal_analyses SET ai_judge_json=jsonb_set(ai_judge_json,'{pilot_notification}',$2::jsonb) WHERE id=$1",
+        [n,JSON.stringify({status:'sending',recipients:[65],delivered:recipientState==='ok'?[65]:[],failed:[],recipient_states:{65:recipientState}})]);
+      const d=createDelivery(pool,{async request(){assert.fail('повторная отправка запрещена');}},{mode:'pilot65'});
+      const result=await d.deliver(jobId(n),lease);
+      assert.equal(result.state,expected==='unknown'?'unknown':'done');
+      assert.equal((await row(n)).notify_state,expected);
+      const mark=(await db.query("SELECT ai_judge_json->'pilot_notification' AS n FROM lost_deal_analyses WHERE id=$1",[n])).rows[0].n;
+      assert.equal(mark.status,expected);assert.equal(mark.suppressed_reason,'lawful_refusal_notifications_disabled');
+    });
+  }
   await t.test('ошибка пилота отправляется только 65 без вердикта или комментария', async () => {
     await add(25);await db.query("UPDATE lost_deal_analyses SET pipeline_error=$1,ai_judge_json=NULL,ai_verdict=NULL WHERE id=25",['технический сбой распознавания']);
     const sent=[];const pilot=createDelivery(pool,{async request(method,body,options){
