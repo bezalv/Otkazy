@@ -69,13 +69,16 @@ test('HTTP: состояние доступно, создание заданий
 for(const technical of [false,true])test('Полный проход: '+(technical?'технический лид сохраняет вердикт':'отказ по комментарию'),async()=>{
  const {client}=fixture(technical?'3169':'3359',technical?'Сервис':'Заказал у других',technical?'Обращение только по гарантийному ремонту выполненного заказа. Новый заказ клиент не обсуждает.':undefined);
  let modelCalls=0;
+ const context=createRoleSessionContext({client,dealId:'101',transitionId:'99',cutoff,from:'2026-01-01T00:00:00.000Z'}),artifacts=[];
  const result=await processDeal({dealId:101,bitrix:client,silent:true,nowMs:Date.parse('2026-12-09'),expectedLoseDate:cutoff,expectedHistoryId:'99',audioWaitEnabledAt:'2026-01-01T00:00:00Z',
+  semanticChatRoles:true,roleSessionContext:context,verifyLatestSession:context.verify,verifyFallbackSession:context.verify,prejudgeCheckLease:async()=>{},prejudgeCheckpoint:async({artifact})=>{artifacts.push(artifact);return {saved:true};},
   judgeSystemPrompt:await readFile(new URL('../prompts/judge.md',import.meta.url),'utf8'),writerSystemPrompt:'writer',resolveFile:()=>assert.fail(),transcribe:()=>assert.fail(),downloadFile:()=>assert.fail(),wait:async()=>{},
   llm:{async complete(body){modelCalls++;assert.equal(body.model,'openai/gpt-6-sol');const packet=JSON.parse(body.messages[1].content);const fact=packet.facts.find(f=>f.source==='crm_comment');assert.ok(fact);
    return {model:body.model,usage:{prompt_tokens:5,completion_tokens:5,total_tokens:10},choices:[{message:{content:JSON.stringify({verdict:'правомерен',verdict_reason_short:'Подтверждено материалами',exact_reason:'По конкретному комментарию менеджера.',technical_case:technical,closure_reason_class:'other',recoverable_level:null,misplaced:false,correct_stage:null,manager_mistakes:[],key_signals:[],questions_for_manager:[],risk_factors:[{factor:'Подтверждён характер обращения',proof_type:'crm_comment',proof_fact_ids:[fact.fact_id]}]})}}]};
   }}});
  assert.equal(result.status,'processed',JSON.stringify(result));assert.equal(result.analysis.multi_agent_analysis.verdict,'правомерен');assert.equal(result.analysis.multi_agent_analysis.technical_case,technical);assert.equal(modelCalls,1);
  assert.ok(!result.analysis.multi_agent_analysis.final_comment.includes('исключено'));
+ assert.ok(artifacts.some(a=>a.type==='judge_input'));
 });
 
 for(const [modified,included] of [['2026-11-30T14:00:00Z',true],[cutoff,false],['2026-12-02T00:00:00Z',false]])test('Поле комментария и граница отказа: '+modified,async()=>{

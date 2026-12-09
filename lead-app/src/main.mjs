@@ -60,7 +60,7 @@ export async function start(env=process.env){
  if(!dbPath)throw Error('Путь базы не задан');
  const store=openStore(dbPath),bitrix=createLeadClient({baseUrl:env.BITRIX_REST_BASE});
  const paidEnabled=env.PAID_ANALYSIS_ENABLED==='true';
- const worker=createWorker({store,bitrix,polzaKey:env.POLZA_API_KEY,paidEnabled});
+ const worker=createWorker({store,bitrix,polzaKey:env.POLZA_API_KEY,paidEnabled,budgetId:env.MANUAL_BUDGET_ID,budgetLimitRub:Number(env.MANUAL_BUDGET_RUB)});
  const server=createServer(createHandler({store,bitrix,worker,operatorToken:env.OPERATOR_TOKEN,paidEnabled}));
  server.requestTimeout=120000;server.headersTimeout=20000;
  await new Promise((ok,fail)=>{server.once('error',fail);server.listen(Number(env.PORT||3000),'0.0.0.0',ok);});
