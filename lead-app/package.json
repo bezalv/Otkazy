@@ -1,0 +1,9 @@
+{
+  "name": "otkazy-leads",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24 <25" },
+  "scripts": { "start": "node src/main.mjs", "test": "node --test tests/*.test.mjs" },
+  "dependencies": { "@ffmpeg-installer/linux-x64": "4.1.0", "@ffprobe-installer/linux-x64": "5.2.0" }
+}
