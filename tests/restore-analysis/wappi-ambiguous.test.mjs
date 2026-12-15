@@ -195,6 +195,22 @@ function voiceFixture({sender=3, additionalFile=null}={}) {
  f.state.history=structuredClone(h);return f;
 }
 
+test('Wazzup: дублированное имя PDF является метаданными, подпись сохраняется',async()=>{
+ for(const [text,only] of [['Документ_№10.pdf',true],['Документ__10.pdf',true],['Отказываюсь, см. Документ__10.pdf',false],['Другой.pdf',false]]){
+  const f=fixture(), h=f.collection.raw.sessions[0].history;
+  f.state.connector='wz_max_test';f.state.title='Wazzup MAX';
+  h.chat[12].entityId='wz_max_test|9|client|user';
+  f.collection.raw.chats[0]={CHAT_ID:12,CONNECTOR_ID:f.state.connector,CONNECTOR_TITLE:f.state.title};
+  h.message[51]={id:51,senderid:3,text,date:'2026-10-27T00:00:02Z',params:{FILE_ID:[77]}};
+  h.files={77:{id:77,type:'file',name:'Документ__10.pdf'}};
+  f.state.history=structuredClone(h);
+  const message=(await normalized(f))[1];
+  assert.equal(!!message.non_audio_attachment_only,only,text);
+  assert.equal(!!message._wazzup_author_ambiguous,!only,text);
+  if(!only)assert.equal(message.text,text);
+ }
+});
+
 for (const connector of ['Wappi', 'Wazzup']) test(`${connector}: PDF и изображения сохраняют контекст и допускают текстовый отказ`, async () => {
  const f=fixture(), h=f.collection.raw.sessions[0].history;
  if (connector==='Wazzup') {

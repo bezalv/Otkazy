@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { processDeal } from '../../app/src/process-deal.mjs';
 import { PrejudgeStageError } from '../../app/src/persistence/prejudge.mjs';
 import { normalizeCommunications } from '../../app/src/collect/normalize.mjs';
-import { runJob } from '../../app/src/worker/run-job.mjs';
+import { runJob, toPersistenceResult } from '../../app/src/worker/run-job.mjs';
 import { SttAttemptsExhaustedError } from '../../app/src/persistence/stt-attempts.mjs';
 import { createServer } from 'node:http';
 import { resolve } from 'node:path';
@@ -37,6 +37,29 @@ function fixture(events) {
       : {choices:[{message:{content:JSON.stringify(judge)}}]};}}
   };
 }
+
+test('временный сбой звонка, опроса Битрикса и судьи доходит до признака повтора', async () => {
+  for (const kind of ['recognition','bitrix','model']) {
+    const events=[],args=fixture(events);
+    const temporary=Object.assign(new Error('Сервис недоступен'),{retryable:true,status:503});
+    args.prejudgeCheckpoint=async()=>({saved:true});
+    if(kind==='recognition') args.transcribe=async request=>({
+      activity_id:request.activity_id,success:false,reserve_failed:true,retryable:true,error:'Резерв распознавания: provider_error'});
+    if(kind==='bitrix') {
+      const normal=args.bitrix.request;
+      args.bitrix.request=async(method,body)=>{
+        if(method==='crm.activity.list')throw temporary;
+        return normal(method,body);
+      };
+    }
+    if(kind==='model')args.llm.complete=async()=>{throw temporary;};
+    const value=await processDeal(args);
+    const row=toPersistenceResult({deal_id:42,trigger_type:'live'},value);
+    assert.equal(row._status,'error');
+    assert.equal(row.pilot_retry_kind,kind);
+    assert.ok(!events.some(x=>x.startsWith('llm:')));
+  }
+});
 
 test('звонки сохраняются по одному, общий пакет — до судьи', async () => {
   const events=[];const args=fixture(events);

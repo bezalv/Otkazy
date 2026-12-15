@@ -158,7 +158,8 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
     await t.test('ошибка пилота сохраняется до уведомления и восстанавливается без повтора LLM', async () => {
       const id=operation(80);await job(id,{dealId:80,silent:false});
       await db.query("update lost_processing_jobs set trigger_type='live' where id=$1",[id]);
-      const saved=await persistResult(pool,{operation_id:id,lease_token:leaseToken,deal_id:80,_status:'error',_error:'технический сбой распознавания',processing_time_sec:9}, {allowPilotError:true});
+      const saved=await persistResult(pool,{operation_id:id,lease_token:leaseToken,deal_id:80,_status:'error',_error:'технический сбой распознавания',
+        pilot_retry_kind:'recognition',processing_time_sec:9}, {allowPilotError:true});
       assert.equal(saved.needsExternalActions,true);
       assert.equal((await db.query('select status from lost_processing_jobs where id=$1',[id])).rows[0].status,'processing');
       await assert.rejects(loadResumableResult(pool,{operation_id:id,lease_token:leaseToken}));
@@ -171,8 +172,9 @@ test('реальный SQL в изолированной БД PGlite', { skip: !
       assert.equal(sent.length,1);assert.equal(sent[0].USER_ID,65);assert.match(sent[0].MESSAGE,/Вердикт не вынесен/);
       const finished=(await db.query('select status,comment_state,notify_state from lost_processing_jobs where id=$1',[id])).rows[0];
       assert.deepEqual(finished,{status:'done',comment_state:'skipped',notify_state:'ok'});
-      const stats=(await db.query('select trigger_type,processing_time_sec from lost_deal_analyses where pipeline_operation_id=$1',[id])).rows[0];
-      assert.deepEqual(stats,{trigger_type:'live',processing_time_sec:9});
+      const stats=(await db.query(`select trigger_type,processing_time_sec,ai_judge_json->>'pilot_retry_kind' retry
+        from lost_deal_analyses where pipeline_operation_id=$1`,[id])).rows[0];
+      assert.deepEqual(stats,{trigger_type:'live',processing_time_sec:9,retry:'recognition'});
     });
 
     await t.test('живой разбор сохраняет собственный тип и длительность',async()=>{

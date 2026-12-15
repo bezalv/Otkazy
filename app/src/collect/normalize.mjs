@@ -675,6 +675,7 @@ export async function normalizeCommunications({ collection, resolveFile, transcr
   }
   for (const item of audioItems) {
     const coverage = attachmentCoverage.get(item.event) || { total: 0, success: 0, audioOnly: 0, nonAudio: 0 };
+    coverage.name = item.fileMeta?.name || item.fileMeta?.NAME;
     coverage.total++;
     attachmentCoverage.set(item.event, coverage);
     if (knownNonAudio(item.fileMeta)) {
@@ -690,6 +691,7 @@ export async function normalizeCommunications({ collection, resolveFile, transcr
         const resolved = await resolveFile(item.fileId);
         const data = resolved?.result || resolved;
         if (!data || typeof data !== 'object') throw new Error('Файл не получен');
+        coverage.name ||= data.NAME || data.name;
         // Если в истории указано аудио, а disk.file.get вернул изображение,
         // видео или другой неаудиоформат, нельзя молча отбросить голосовое:
         // источник противоречив, требуется повторная проверка.
@@ -782,7 +784,13 @@ export async function normalizeCommunications({ collection, resolveFile, transcr
     if (coverage?.nonAudio > 0) {
       message._has_audio = coverage.nonAudio < coverage.total;
       message.non_audio_attachments = coverage.nonAudio;
-      if (coverage.nonAudio === coverage.total && !message.text.trim()) {
+      // Wazzup дублирует имя документа в теле сообщения. Проверяем именно
+      // единственное вложение и его полное имя, а не просто суффикс .pdf.
+      const fileLabel = coverage.total === 1 && typeof coverage.name === 'string'
+        && /\.(?:pdf|docx?|xlsx?|jpe?g|png|webp)$/iu.test(coverage.name)
+        && (coverage.name.normalize('NFC') === message.text.trim().normalize('NFC')
+          || coverage.name.normalize('NFC') === message.text.trim().normalize('NFC').replaceAll('№','_'));
+      if (coverage.nonAudio === coverage.total && (!message.text.trim() || fileLabel)) {
         message.text = '[Вложение без текстового сообщения. Содержимое не анализируется.]';
         message.non_audio_attachment_only = true;
         // У пустого файлового события нет реплики, для которой требуется автор.

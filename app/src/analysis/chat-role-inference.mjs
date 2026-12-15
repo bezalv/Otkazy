@@ -1,5 +1,5 @@
 import { verifiedInferenceSession, verifiedInferenceGroup, verifiedInferenceConversation, verifiedInferenceContent } from '../collect/normalize.mjs';
-import { trustNeutralReaction, isUnattributedReaction } from './chat-role-trust.mjs';
+import { trustNeutralReaction, isUnattributedReaction, isBackgroundReply } from './chat-role-trust.mjs';
 import { chatMillisTimestamp } from '../time-precision.mjs';
 
 // Экспериментальное определение авторов текстовых реплик Wazzup по контексту.
@@ -361,6 +361,8 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
         if (neutralContext(entries,roles,index)) {
           result[entry.index] = trustNeutralReaction({ ...original, _unknown_role_nonmaterial: ROLE_SOURCE });
           stats.nonmaterial_unknown++;
+        } else if (requireVerified && isBackgroundReply(entries,index)) {
+          result[entry.index] = trustNeutralReaction({ ...original, _unattributed_reaction:true, _background_reply:true });
         } else if (isUnattributedReaction(original, requireVerified && !entry.simultaneous && !entries[index-1]?.simultaneous
           ? entries[index-1]?.item : null)) {
           // Не подменяем impact модели и не приписываем реакцию клиенту.

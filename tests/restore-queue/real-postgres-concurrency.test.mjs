@@ -10,7 +10,7 @@ const database = process.env.OTKAZY_ISOLATED_PG_DB || 'otkazy_concurrency_test';
 const enabled = typeof root === 'string' && /^\/tmp\/otkazy-isolated-[a-zA-Z0-9]{8}$/.test(root)
   && /^otkazy_concurrency_test(?:_[0-9]{1,8})?$/.test(database);
 
-test('настоящий PostgreSQL: два независимых клиента согласуют live и backfill', { skip: !enabled }, async () => {
+test('настоящий PostgreSQL: конкуренция за живой переход и повтор', { skip: !enabled }, async t => {
   const { default: pg } = await import('../../app/node_modules/pg/lib/index.js');
   const pool = new pg.Pool({ host: `${root}/sock`, port: 55527, user: 'postgres', database, max: 3 });
   try {
@@ -79,5 +79,30 @@ test('настоящий PostgreSQL: два независимых клиент�
         second.release();
       }
     }
+    await t.test('два планировщика пилота и два обработчика используют одно задание повтора',async()=>{
+      await pool.query(`
+        alter table lost_deal_analyses add column deal_id bigint, add column processed_at timestamptz,
+          add column pipeline_error text, add column ai_judge_json jsonb;
+        create table lost_audio_wait (deal_id bigint, state text);
+        create view lost_pipeline_attention as
+          select deal_id, max(processed_at) last_attempt_at, count(*) failed_attempts, count(*)<3 retry_eligible
+          from lost_deal_analyses group by deal_id having (array_agg(pipeline_error order by processed_at desc))[1] is not null;
+        insert into lost_processing_jobs(id,request_key,deal_id,lose_date,trigger_type,status)
+          values(gen_random_uuid(),'bitrix24:deal-stage-history:55555',888,'2026-12-11','live','done');
+        insert into lost_deal_analyses (id,deal_id,pipeline_operation_id,processed_at,pipeline_error,ai_judge_json)
+          select 1001,deal_id,id,now()-interval '31 minutes','сбой распознавания','{"pilot_retry_kind":"recognition"}'
+          from lost_processing_jobs where deal_id=888;`);
+      const queues=[1,2].map(()=>createJobQueue(pool,{pilotEnabledAt:'2026-12-01T00:00:00Z'}));
+      const scheduled=await Promise.all(queues.map(q=>q.enqueueDuePilotRetry()));
+      assert.equal(scheduled.filter(r=>r.created).length,1);
+      const jobs=(await Promise.all(queues.map(q=>q.claim()))).filter(Boolean);
+      assert.equal(jobs.length,1);
+      assert.equal(jobs[0].request_key,'nightly:pilot:1001');
+      assert.equal(jobs[0].origin_stage_history_id,'55555');
+      assert.equal(await queues[0].finishObsoleteNightly(jobs[0].id,jobs[0].lease_token),false);
+      await pool.query("insert into lost_deal_analyses(id,deal_id,processed_at) values(1002,888,now())");
+      assert.equal(await queues[0].finishObsoleteNightly(jobs[0].id,jobs[0].lease_token),true);
+      assert.equal((await queues[0].enqueueDuePilotRetry()).created,false);
+    });
   } finally { await pool.end(); }
 });
