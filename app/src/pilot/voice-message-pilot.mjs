@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { exactMillisTimestamp } from '../time-precision.mjs';
 import { ambiguousProcessingOnly } from '../calls/transcript-quality.mjs';
 import { createGeneralSessionVerifier } from './general-session-verifier.mjs';
+import { REFUSAL_FIELDS } from '../refusal-transition.mjs';
 import { createSessionLookup } from './general-session-lookup.mjs';
 
 const MAX_WINDOW = 366 * 24 * 60 * 60 * 1000;
@@ -37,7 +38,7 @@ function restrictedClient(client, { deal, chat, session, file, line, from, cutof
     if (method === 'crm.stagehistory.list') allowed = keys === 'entityTypeId,filter,order,select,start'
       && body.entityTypeId === 2 && Object.keys(body.filter || {}).join(',') === 'OWNER_ID'
       && identifier(body.filter.OWNER_ID) === deal && JSON.stringify(body.order) === '{"CREATED_TIME":"DESC"}'
-      && JSON.stringify(body.select) === '["ID","STAGE_ID","CREATED_TIME"]'
+      && JSON.stringify(body.select) === JSON.stringify(REFUSAL_FIELDS)
       && Number.isSafeInteger(body.start) && body.start >= 0 && body.start < 1000;
     if (method === 'imopenlines.crm.chat.get') allowed = keys === 'ACTIVE_ONLY,CRM_ENTITY,CRM_ENTITY_TYPE'
       && body.CRM_ENTITY_TYPE === 'deal' && identifier(body.CRM_ENTITY) === deal && body.ACTIVE_ONLY === 'N';

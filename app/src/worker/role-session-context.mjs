@@ -4,6 +4,7 @@
 import { createGeneralSessionVerifier } from '../pilot/general-session-verifier.mjs';
 import { lookupSession } from '../pilot/general-session-lookup.mjs';
 import { exactMillisTimestamp, chatMillisTimestamp } from '../time-precision.mjs';
+import { REFUSAL_FIELDS } from '../refusal-transition.mjs';
 
 const WINDOW_MS = 366 * 24 * 60 * 60 * 1000;
 const contextScopes = new WeakMap();
@@ -46,7 +47,7 @@ export function createRoleSessionContext({ client, dealId, transitionId, cutoff,
       allowed = keys === 'entityTypeId,filter,order,select,start' && body.entityTypeId === 2
         && Object.keys(body.filter || {}).join(',') === 'OWNER_ID' && numeric(body.filter.OWNER_ID) === deal
         && Object.keys(body.order || {}).join(',') === 'CREATED_TIME' && body.order.CREATED_TIME === 'DESC'
-        && JSON.stringify(body.select) === '["ID","STAGE_ID","CREATED_TIME"]'
+        && JSON.stringify(body.select) === JSON.stringify(REFUSAL_FIELDS)
         && Number.isSafeInteger(body.start) && body.start >= 0 && body.start < 1000;
     } else if (method === 'imopenlines.crm.chat.get') {
       allowed = keys === 'ACTIVE_ONLY,CRM_ENTITY,CRM_ENTITY_TYPE' && body.CRM_ENTITY_TYPE === 'deal'

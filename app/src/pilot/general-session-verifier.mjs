@@ -2,6 +2,7 @@
 import { createHash } from 'node:crypto';
 import { historiesMatch } from './session-completeness.mjs';
 import { exactMillisTimestamp } from '../time-precision.mjs';
+import { REFUSAL_FIELDS, refusalOrigin } from '../refusal-transition.mjs';
 
 const numeric = value => {
   const s = String(value ?? '');
@@ -50,13 +51,14 @@ function expectedChat(result, chat, purpose, entity) {
 }
 function stageMatches(deal, rows, dealId, stageId, transitionId, cutoff) {
   if (numeric(deal?.result?.ID) !== dealId || deal?.result?.STAGE_ID !== stageId) return false;
-  if (!Array.isArray(rows) || !rows.length || numeric(rows[0]?.ID) !== transitionId
-      || rows[0]?.STAGE_ID !== stageId || instant(rows[0]?.CREATED_TIME) !== cutoff) return false;
+  if (!Array.isArray(rows) || !rows.length || rows[0]?.STAGE_ID !== stageId) return false;
+  const origin = stageId === 'C23:LOSE' ? refusalOrigin(rows) : rows[0];
+  if (!origin || numeric(origin.ID) !== transitionId || instant(origin.CREATED_TIME) !== cutoff) return false;
   const ids = new Set(); let previous = Infinity;
   for (const [index, row] of rows.entries()) {
     const id = numeric(row?.ID), time = instant(row?.CREATED_TIME);
     if (!id || ids.has(id) || typeof row?.STAGE_ID !== 'string' || !row.STAGE_ID
-        || time === null || time > previous || (index === 1 && time === cutoff)) return false;
+        || time === null || time > previous || (index === 1 && time === previous)) return false;
     ids.add(id); previous = time;
   }
   return true;
@@ -90,7 +92,7 @@ export function createGeneralSessionVerifier({ client, lookupSession, dealId, tr
         && Object.keys(body).sort().join(',') === 'entityTypeId,filter,order,select,start'
         && Number.isSafeInteger(body.start) && body.start >= 0 && body.start < 1000
         && Object.keys(body.filter).join(',') === 'OWNER_ID' && Object.keys(body.order).join(',') === 'CREATED_TIME'
-        && body.order.CREATED_TIME === 'DESC' && JSON.stringify(body.select) === '["ID","STAGE_ID","CREATED_TIME"]')
+        && body.order.CREATED_TIME === 'DESC' && JSON.stringify(body.select) === JSON.stringify(REFUSAL_FIELDS))
       return client.request(method, body);
     if (method === 'imopenlines.crm.chat.get' && Object.keys(body).sort().join(',') === 'ACTIVE_ONLY,CRM_ENTITY,CRM_ENTITY_TYPE'
         && body.CRM_ENTITY_TYPE === 'deal' && numeric(body.CRM_ENTITY) === boundDeal && body.ACTIVE_ONLY === 'N')
@@ -104,7 +106,7 @@ export function createGeneralSessionVerifier({ client, lookupSession, dealId, tr
   }
   const dealBody = { id: Number(boundDeal) };
   const stageBody = { entityTypeId: 2, filter: { OWNER_ID: Number(boundDeal) }, order: { CREATED_TIME: 'DESC' },
-    select: ['ID', 'STAGE_ID', 'CREATED_TIME'] };
+    select: REFUSAL_FIELDS };
   const chatBody = { CRM_ENTITY_TYPE: 'deal', CRM_ENTITY: Number(boundDeal), ACTIVE_ONLY: 'N' };
   async function stageHistory() {
     const rows = []; let start = 0, totalSeen = null;

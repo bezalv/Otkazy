@@ -152,7 +152,7 @@ export async function processDeal({
   });
   // Идентификатор кладётся в отдельную колонку вместе с очередью и переживает
   // перезапуск процесса; timestamp не является идентификатором перехода.
-  if (audioWait.queue) audioWait.queue.origin_stage_history_id = String(collected.stage_history[0].ID);
+  if (audioWait.queue) audioWait.queue.origin_stage_history_id = collected.refusal_history_id;
   if (audioWait.action !== 'analyze') return { status: audioWait.action, collection: collected, audioWait };
 
   // audio-wait получает неизменённый полный набор, чтобы не повредить уже

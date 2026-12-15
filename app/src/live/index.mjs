@@ -1,6 +1,7 @@
 import { createHash, randomUUID, timingSafeEqual } from 'node:crypto';
 import { createJobQueue } from '../queue/index.mjs';
 import { exactMillisTimestamp } from '../time-precision.mjs';
+import { REFUSAL_FIELDS, refusalOrigin } from '../refusal-transition.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const FIELDS = ['event', 'data[FIELDS][ID]', 'auth[domain]', 'auth[member_id]', 'auth[application_token]'];
@@ -168,6 +169,10 @@ export function createLiveInbox(pool, { applicationToken, domain, memberId, live
 
 /** Последний переход в отказ; ошибки или неполная история не означают отказа нет. */
 export async function readCurrentTransition(bitrix, dealId) {
+  return (await readCurrentRefusal(bitrix, dealId))?.transition ?? null;
+}
+
+export async function readCurrentRefusal(bitrix, dealId) {
   if (!bitrix || typeof bitrix.request !== 'function') throw new TypeError('Нужен клиент Битрикса');
   const id = Number(positiveId(dealId));
   const deal = await bitrix.request('crm.deal.get', { id });
@@ -176,7 +181,7 @@ export async function readCurrentTransition(bitrix, dealId) {
   if (stage !== 'C23:LOSE') return null;
   const response = await bitrix.request('crm.stagehistory.list', {
     entityTypeId: 2, filter: { OWNER_ID: id }, order: { CREATED_TIME: 'DESC' },
-    select: ['ID', 'STAGE_ID', 'CREATED_TIME'], start: 0,
+    select: REFUSAL_FIELDS, start: 0,
   });
   const items = Array.isArray(response?.result) ? response.result : response?.result?.items;
   if (!Array.isArray(items) || !items[0] || typeof items[0].STAGE_ID !== 'string') throw new Error('Некорректная история стадий');
@@ -209,7 +214,10 @@ export async function readCurrentTransition(bitrix, dealId) {
       throw new Error('Порядок истории стадий неоднозначен');
     }
   }
-  return { historyId, loseDate: date.toISOString() };
+  const observed = { historyId, loseDate: date.toISOString() };
+  const origin = refusalOrigin(items, { hasMore: hasNext });
+  const transition = origin && { historyId: String(origin.ID), loseDate: exactMillisTimestamp(origin.CREATED_TIME).toISOString() };
+  return { observed, transition };
 }
 
 /** Обрабатывает только захваченное событие; технический сбой переводится на повтор. */

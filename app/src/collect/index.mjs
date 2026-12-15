@@ -1,4 +1,5 @@
 import { exactMillisTimestamp } from '../time-precision.mjs';
+import { REFUSAL_FIELDS, refusalOrigin } from '../refusal-transition.mjs';
 import { factoryReason } from '../rules/closure-policy.mjs';
 import { getRoleSessionContextScope } from '../worker/role-session-context.mjs';
 import { isDeepStrictEqual } from 'node:util';
@@ -26,6 +27,7 @@ function sameOpenlineHistory(first, second, chatId) {
 }
 
 const STAGE_NAMES = {
+  'UC_3K2UUR': 'На расчет',
   'C23:NEW': 'Технический этап',
   'C23:PREPARATION': 'Предварительный расчет стоимости',
   'C23:PREPAYMENT_INVOIC': 'Замер',
@@ -164,13 +166,17 @@ export async function resolveCurrentTransition({ client, dealId, loseDate, wait 
   if (deal.result.STAGE_ID !== 'C23:LOSE') return { status: 'obsolete' };
   const history = await list(client, 'crm.stagehistory.list', {
     entityTypeId: 2, filter: { OWNER_ID: id }, order: { CREATED_TIME: 'DESC' },
-    select: ['ID', 'STAGE_ID', 'CREATED_TIME', 'CATEGORY_ID'],
+    select: REFUSAL_FIELDS,
   }, page => Array.isArray(page) ? page : page?.items, wait, undefined, { strictHistory: true });
   validateEventHistory(history);
-  const current = exactMillisTimestamp(history[0].CREATED_TIME);
+  const origin = refusalOrigin(history);
+  if (!origin || (origin !== history[0] && Date.parse(history[0].CREATED_TIME) === expected.getTime())) {
+    return { status: 'obsolete' };
+  }
+  const current = exactMillisTimestamp(origin.CREATED_TIME);
   if (current.getTime() > expected.getTime()) return { status: 'obsolete' };
   if (current.getTime() !== expected.getTime()) throw new Error('История не подтверждает дату отказа');
-  return { status: 'current', stageHistoryId: String(history[0].ID) };
+  return { status: 'current', stageHistoryId: String(origin.ID) };
 }
 
 function skipReason(id, text) {
@@ -186,15 +192,15 @@ function hasHistoryMessages(result) {
     result.message !== null && typeof result.message === 'object';
 }
 
-function mapDeal(deal, reasons, history, now) {
+function mapDeal(deal, reasons, history, now, origin) {
   const deferred = deal.UF_CRM_67EB5BE405D11 || null;
   let loseDate = null;
   let pauseDate = null;
   let previousStageId = null;
   let loseSeen = false;
-  for (const event of history) {
+  for (const event of history.slice(history.indexOf(origin))) {
     const stage = event?.STAGE_ID;
-    if (stage === 'C23:LOSE') {
+    if (event === origin || stage === 'C23:LOSE') {
       if (!loseDate) loseDate = event.CREATED_TIME;
       loseSeen = true;
       continue;
@@ -266,6 +272,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
   let deal;
   let reasons;
   let history;
+  let origin;
   try {
     const response = await request(client, 'crm.deal.userfield.list', {
       filter: { FIELD_NAME: 'UF_CRM_1584703948317' },
@@ -290,7 +297,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       entityTypeId: 2,
       filter: { OWNER_ID: id },
       order: { CREATED_TIME: 'DESC' },
-      select: ['ID', 'STAGE_ID', 'CREATED_TIME', 'CATEGORY_ID'],
+      select: REFUSAL_FIELDS,
     }, page => Array.isArray(page) ? page : page?.items, wait, undefined, { strictHistory: requireCurrentHistory || expectedHistoryId !== null });
     // Карточка и история могут обновляться не одновременно. Старый отказ в
     // истории не доказывает, что новый переход уже записан.
@@ -299,21 +306,27 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       throw new Error('История стадий ещё не подтверждает текущий отказ');
     }
     if (requireCurrentHistory || expectedHistoryId !== null) validateEventHistory(history);
+    origin = refusalOrigin(history);
+    if (!origin || (origin !== history[0] && (String(history[0].ID) === expectedHistoryId
+        || Date.parse(history[0].CREATED_TIME) === Date.parse(expectedLoseDate)))) {
+      return { ...result, _status: 'obsolete_transition' };
+    }
     if (expectedHistoryId !== null) {
       const expectedMs = new Date(expectedLoseDate).getTime();
-      const actualMs = Date.parse(history[0].CREATED_TIME);
+      const actualMs = Date.parse(origin.CREATED_TIME);
       if (!expectedLoseDate || !Number.isFinite(expectedMs)) throw new Error('Неизвестна дата перехода');
       if (actualMs > expectedMs) return { ...result, _status: 'obsolete_transition' };
-      if (actualMs < expectedMs || String(history[0].ID) !== expectedHistoryId) throw new Error('История не подтверждает ожидаемый переход');
+      if (actualMs < expectedMs || String(origin.ID) !== expectedHistoryId) throw new Error('История не подтверждает ожидаемый переход');
     }
   } catch (error) {
     return { ...result, _status: 'error', _step: 'deal_or_history', _error: safeError(error),
       ...(error?.retryable === true ? {retryable:true} : {}) };
   }
 
-  const dealData = mapDeal(deal, reasons, history, now);
+  const dealData = mapDeal(deal, reasons, history, now, origin);
   result.deal_data = dealData;
   result.stage_history = history;
+  result.refusal_history_id = String(origin.ID);
   const reason = skipReason(dealData.lose_reason_id, dealData.lose_reason);
   if (reason) {
     dealData.communications = [];
@@ -352,23 +365,25 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       if (requireCurrentHistory || expectedHistoryId !== null) {
         const refreshed = await list(client, 'crm.stagehistory.list', {
           entityTypeId: 2, filter: { OWNER_ID: id }, order: { CREATED_TIME: 'DESC' },
-          select: ['ID', 'STAGE_ID', 'CREATED_TIME', 'CATEGORY_ID'],
+          select: REFUSAL_FIELDS,
         }, page => Array.isArray(page) ? page : page?.items, wait, undefined, { strictHistory: true });
         validateEventHistory(refreshed);
-        latest = refreshed[0];
+        latest = refusalOrigin(refreshed);
       } else {
         const refreshed = await request(client, 'crm.stagehistory.list', {
           entityTypeId: 2, filter: { OWNER_ID: id }, order: { CREATED_TIME: 'DESC' },
-          select: ['ID', 'STAGE_ID', 'CREATED_TIME', 'CATEGORY_ID'], start: 0,
+          select: REFUSAL_FIELDS, start: 0,
         }, wait);
-        latest = (Array.isArray(refreshed.result) ? refreshed.result : refreshed.result?.items)?.[0];
+        latest = refusalOrigin(Array.isArray(refreshed.result) ? refreshed.result : refreshed.result?.items,
+          { hasMore: refreshed.next != null });
       }
+      if (!latest) return { ...result, _status: 'obsolete_transition' };
       const latestMs = latest?.CREATED_TIME ? new Date(latest.CREATED_TIME).getTime() : NaN;
-      if (latest?.STAGE_ID !== 'C23:LOSE' || !Number.isFinite(latestMs) || latestMs < loseMs) {
+      if (!Number.isFinite(latestMs) || latestMs < loseMs) {
         throw new Error('История стадий ещё не подтверждает текущий отказ');
       }
       if (latestMs > loseMs) return { ...result, _status: 'obsolete_transition' };
-      if ((requireCurrentHistory || expectedHistoryId !== null) && String(latest.ID) !== String(history[0].ID)) throw new Error('История не подтверждает ожидаемый переход');
+      if ((requireCurrentHistory || expectedHistoryId !== null) && String(latest.ID) !== String(origin.ID)) throw new Error('История не подтверждает ожидаемый переход');
     } catch (error) {
       return { ...result, _status: 'error', _step: 'fresh_deal_wait', _error: safeError(error),
         ...(error?.retryable === true ? {retryable:true} : {}) };
@@ -479,7 +494,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       const parts = typeof entity === 'string' && entity.length <= 1024 ? entity.split('|') : [];
       const line = parts.length === 4 && parts.every(x => x && x.trim() === x) ? openlineId(parts[1]) : null;
       if (!chat || !session || openlineId(latest?.chatId) !== chat || !line || !cutoff || !expected
-          || cutoff.getTime() !== expected.getTime() || String(history[0]?.ID) !== expectedHistoryId) return false;
+          || cutoff.getTime() !== expected.getTime() || String(origin.ID) !== expectedHistoryId) return false;
       let serialized, chatSnapshot, stagesSnapshot;
       try {
         serialized = JSON.stringify(latest); chatSnapshot = JSON.stringify(raw.chats); stagesSnapshot = JSON.stringify(history);
@@ -514,7 +529,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
           || JSON.stringify(latest) !== serialized || JSON.stringify(input.history) !== serialized
           || JSON.stringify(raw.chats) !== chatSnapshot || JSON.stringify(history) !== stagesSnapshot
           || exactMillisTimestamp(dealData.lose_date)?.getTime() !== cutoff.getTime()
-          || String(history[0]?.ID) !== expectedHistoryId) return false;
+          || String(origin.ID) !== expectedHistoryId) return false;
       // Используем прежний fallback ID сообщения; право на доставку не выдаётся.
       raw.sessions.push({ chat_id:Number(chat), history:latest });
       return true;

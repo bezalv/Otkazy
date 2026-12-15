@@ -1,6 +1,7 @@
 import { lookupSession } from '../pilot/general-session-lookup.mjs';
 import { historiesMatch } from '../pilot/session-completeness.mjs';
 import { chatMillisTimestamp } from '../time-precision.mjs';
+import { REFUSAL_FIELDS, refusalOrigin } from '../refusal-transition.mjs';
 
 const time = date => chatMillisTimestamp(date)?.getTime();
 const valid = value => /^[1-9]\d{0,15}$/.test(String(value)) && Number.isSafeInteger(Number(value));
@@ -56,9 +57,11 @@ export async function contactContinuation({ client, deal, chats, earlier, latest
   }
   const current = (await client.request('crm.deal.get',{id:Number(id)})).result;
   if (String(current?.CONTACT_ID) !== contact || String(current.ID) !== id || current.STAGE_ID !== 'C23:LOSE') return false;
-  const {result} = await client.request('crm.stagehistory.list',{entityTypeId:2,filter:{OWNER_ID:Number(id)},
-    order:{CREATED_TIME:'DESC'},select:['ID','STAGE_ID','CREATED_TIME'],start:0});
+  const {result,next} = await client.request('crm.stagehistory.list',{entityTypeId:2,filter:{OWNER_ID:Number(id)},
+    order:{CREATED_TIME:'DESC'},select:REFUSAL_FIELDS,start:0});
   const rows = Array.isArray(result) ? result : result?.items;
-  return Array.isArray(rows) && String(rows[0]?.ID) === transitionId && rows[0].STAGE_ID === 'C23:LOSE'
-    && time(rows[0].CREATED_TIME) === time(cutoff) && (!rows[1] || time(rows[1].CREATED_TIME) < time(cutoff));
+  if (!Array.isArray(rows) || rows[0]?.STAGE_ID !== 'C23:LOSE') return false;
+  const origin = refusalOrigin(rows, {hasMore:next != null});
+  return !!origin && String(origin.ID) === transitionId && time(origin.CREATED_TIME) === time(cutoff)
+    && (origin !== rows[0] || !rows[1] || time(rows[1].CREATED_TIME) < time(cutoff));
 }

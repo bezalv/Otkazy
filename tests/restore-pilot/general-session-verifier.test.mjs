@@ -53,6 +53,17 @@ test('одна сессия привязана к сделке, переходу
     assert.equal('history_complete' in proof,false);
   }
 });
+test('при смене воронки авторство сверяется на момент реального отказа', async () => {
+  const f = fixture();
+  f.state.stageRows = [
+    {ID:330,STAGE_ID:'C23:LOSE',CATEGORY_ID:23,TYPE_ID:5,STAGE_SEMANTIC_ID:'F',CREATED_TIME:'2026-10-28T05:37:03Z'},
+    {ID:321,STAGE_ID:'8',CATEGORY_ID:0,TYPE_ID:3,STAGE_SEMANTIC_ID:'F',CREATED_TIME:cutoff},
+    {ID:300,STAGE_ID:'NEW',CATEGORY_ID:0,TYPE_ID:1,STAGE_SEMANTIC_ID:'P',CREATED_TIME:'2026-10-27T00:00:00Z'},
+  ];
+  assert.equal((await f.verifier(f.input))?.kind, 'verified_fallback_session_v1');
+  f.state.stageRows[0].CREATED_TIME = '2026-12-10T03:33:29Z';
+  assert.equal(await f.verifier(f.input), null);
+});
 test('identity Wappi с непрозрачным кодом подтверждает сессию, но default не подтверждает авторство',async()=>{
  const f=fixture();f.state.connector='opaque_connector';f.state.title='Wappi WhatsApp';
  f.input.history.chat[12].entityId='opaque_connector|9|client|user';

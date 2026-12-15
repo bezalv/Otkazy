@@ -1,5 +1,5 @@
 import { exactMillisTimestamp } from '../time-precision.mjs';
-import { readCurrentTransition } from '../live/index.mjs';
+import { readCurrentRefusal } from '../live/index.mjs';
 import { pollErrorCode } from './poll-diagnostics.mjs';
 
 const eventKey = id => `bitrix24:deal-stage-history:${id}`;
@@ -8,7 +8,7 @@ const eventKey = id => `bitrix24:deal-stage-history:${id}`;
 // пилота: поздняя история не теряется. ID-пагинация не сдвигается от удаления
 // предыдущих строк. Очередь хранит дедупликацию и подтверждает уже принятые ID.
 export async function pollPilotRefusals({ bitrix, queue, enabledAt, maxPages = 100,
-  findKnown = async () => new Set(), onIssue = async () => {} } = {}) {
+  findKnown = async () => new Set(), onIssue = async () => {}, transferCache = new Map() } = {}) {
   const start = exactMillisTimestamp(enabledAt);
   if (!start || !bitrix?.request || !queue?.enqueue || typeof findKnown !== 'function'
       || typeof onIssue !== 'function' || !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > 1000) {
@@ -50,10 +50,17 @@ export async function pollPilotRefusals({ bitrix, queue, enabledAt, maxPages = 1
     for (const event of events) {
       summary.seen++;
       if (known.has(event.requestKey)) { summary.alreadyQueued++; continue; }
-      let transition;
+      // При переносе ключ очереди принадлежит исходному отказу. Кешируем
+      // только проверенные переносы до перезапуска, после него защитит БД.
+      const cacheKey = [event.requestKey, event.dealId, event.loseDate, enabledAt].join('/');
+      if (transferCache.has(cacheKey)) {
+        if (transferCache.get(cacheKey)) summary.alreadyQueued++; else summary.ignored++;
+        continue;
+      }
+      let current;
       try {
-        transition = await readCurrentTransition(bitrix, event.dealId);
-        if (transition?.historyId === event.historyId && transition.loseDate !== event.loseDate) {
+        current = await readCurrentRefusal(bitrix, event.dealId);
+        if (current?.observed.historyId === event.historyId && current.observed.loseDate !== event.loseDate) {
           throw new Error('Дата перехода изменилась');
         }
       } catch (error) {
@@ -65,9 +72,16 @@ export async function pollPilotRefusals({ bitrix, queue, enabledAt, maxPages = 1
         await onIssue(issue);
         continue;
       }
-      if (!transition || transition.historyId !== event.historyId) { summary.ignored++; continue; }
-      const result = await queue.enqueue({ requestKey: event.requestKey, dealId: event.dealId,
-        loseDate: event.loseDate, triggerType: 'live', silent: false, screenshots: true });
+      if (current?.observed.historyId !== event.historyId) { summary.ignored++; continue; }
+      const { transition } = current;
+      if (!transition || Date.parse(transition.loseDate) < start.getTime()) {
+        transferCache.set(cacheKey, false);
+        summary.ignored++;
+        continue;
+      }
+      const result = await queue.enqueue({ requestKey: eventKey(transition.historyId), dealId: event.dealId,
+        loseDate: transition.loseDate, triggerType: 'live', silent: false, screenshots: true });
+      if (transition.historyId !== event.historyId) transferCache.set(cacheKey, true);
       if (result.created) summary.queued++; else summary.alreadyQueued++;
     }
     if (!hasNext) return summary;

@@ -26,6 +26,7 @@ export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimi
       sttUrl: stt.address, sttKey: stt.key, tempRoot: stt.tempRoot, judgePrompt, writerPrompt, fetchImpl, bitrixLimiter, deliveryMode, pilotEnabledAt });
     const active = new Set();
     const pollStore = createPilotPollStore(pool);
+    const transferCache = new Map();
     const diagnostic = value => { try { onDiagnostic(value); } catch { /* только наблюдение */ } };
     let closing = false;
     let drainPromise;
@@ -51,7 +52,7 @@ export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimi
           const id = await pollStore.start(), started = Date.now();
           try {
             const result = await pollPilotRefusals({bitrix:dependencies.bitrix,queue:dependencies.queue,
-              enabledAt:pilotEnabledAt,findKnown:pollStore.findKnown,
+              enabledAt:pilotEnabledAt,findKnown:pollStore.findKnown,transferCache,
               onIssue:issue => pollStore.issue(id,issue)});
             await pollStore.finish(id,result,Date.now()-started);
             diagnostic({event:'pilot_poll_completed',run_id:id,...result,errors:result.errors.slice(0,20)});

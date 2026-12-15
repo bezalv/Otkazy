@@ -1,34 +1,18 @@
 import { planRetries } from './plan.mjs';
+import { REFUSAL_FIELDS, refusalOrigin } from '../refusal-transition.mjs';
 
 // Для сделок без карточки читаем дату из истории, не меняя правило silent.
 export async function currentLossDate(client, dealId) {
   const deal = await client.request('crm.deal.get', { id: dealId });
   if (deal?.result?.STAGE_ID !== 'C23:LOSE') return null;
-  let start = 0;
-  const seen = new Set();
-  for (let page = 0; page < 100; page++) {
-    if (seen.has(start)) throw new Error('Повтор страницы истории');
-    seen.add(start);
-    const response = await client.request('crm.stagehistory.list', {
-      entityTypeId: 2, filter: { OWNER_ID: dealId }, order: { CREATED_TIME: 'DESC' },
-      select: ['ID', 'STAGE_ID', 'CREATED_TIME'], start,
-    });
-    const items = Array.isArray(response?.result) ? response.result : response?.result?.items;
-    if (!Array.isArray(items)) throw new Error('Неполная история стадий');
-    if (page === 0 && (!items.length || items[0]?.STAGE_ID !== 'C23:LOSE')) {
-      throw new Error('История стадий ещё не подтверждает текущий отказ');
-    }
-    const event = items.find(item => item?.STAGE_ID === 'C23:LOSE');
-    if (event) {
-      const value = event.CREATED_TIME;
-      return value && Number.isFinite(new Date(value).getTime()) ? value : null;
-    }
-    if (response.next == null) return null;
-    const next = Number(response.next);
-    if (!Number.isSafeInteger(next) || next <= start || !items.length) throw new Error('Некорректная пагинация истории');
-    start = next;
-  }
-  throw new Error('Превышен лимит страниц истории');
+  const response = await client.request('crm.stagehistory.list', {
+    entityTypeId: 2, filter: { OWNER_ID: dealId }, order: { CREATED_TIME: 'DESC' },
+    select: REFUSAL_FIELDS, start: 0,
+  });
+  const items = Array.isArray(response?.result) ? response.result : response?.result?.items;
+  if (!Array.isArray(items)) throw new Error('Неполная история стадий');
+  const value = refusalOrigin(items, { hasMore: response.next != null })?.CREATED_TIME;
+  return value && Number.isFinite(new Date(value).getTime()) ? value : null;
 }
 
 /** Только читает список зависших и подготавливает план, не создавая заданий. */
