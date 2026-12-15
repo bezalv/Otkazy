@@ -3,6 +3,7 @@ import { communicationRow } from './rows.mjs';
 import { inTransaction } from './transaction.mjs';
 import { verifiedAudioHash } from '../stt-client.mjs';
 import { verifiedCallTiming } from '../collect/call-timing.mjs';
+import { isRecordingPlaceholder } from '../calls/recording-placeholder.mjs';
 
 // Этот слой сохраняет только готовые результаты и не считает ID файла хешем
 // аудио. Автоматическое повторное использование по одному ID запрещено.
@@ -205,7 +206,8 @@ export function prepareRawCollectionArtifact(collection, { unscopedCalls, timing
       end:scalar(call.END_TIME),provider:scalar(call.PROVIDER_ID),direction:scalar(call.DIRECTION),
       last_updated:scalar(call.LAST_UPDATED),file_ids:items(call.FILES).map(([key,file]) => scalar(file?.id ?? file?.ID ?? key)),
       actual_timing:verifiedCallTiming(call), historical_plan_only:call._historical_plan_only === true,
-      has_recording:!!call.SETTINGS?.RECORD_URL || items(call.FILES).length>0});
+      ...(Object.values(call.FILES||{}).some(isRecordingPlaceholder) ? {recording_placeholder:true} : {}),
+      has_recording:!!call.SETTINGS?.RECORD_URL || items(call.FILES).some(([,file])=>!isRecordingPlaceholder(file))});
   const payload = safeJson({ projection:'safe_fields_only', url_policy:'credential_fields_redacted',
     ...(timingFailure ? { stage:'call_timing_blocked', timing_errors:collection._sources?.calls?.timing_errors || [] } : {}),
     ...(unscopedCalls ? { calls_before_temporal_scope:unscopedCalls.map(callMetadata) } : {}),
