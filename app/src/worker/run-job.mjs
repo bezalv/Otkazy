@@ -5,6 +5,7 @@ import { revalidateRoleInferenceMetadata, markRoleUsageUnknown } from './role-in
 import { PrejudgeStageError } from '../persistence/prejudge.mjs';
 import { SttAttemptsExhaustedError } from '../persistence/stt-attempts.mjs';
 import { resolveCurrentTransition } from '../collect/index.mjs';
+import { retryKind } from '../retry/failure.mjs';
 
 // Входом служит только уже захваченное задание. Ошибки сохранения или потери
 // аренды не превращаются в результат сделки и оставляются очереди на восстановление.
@@ -52,8 +53,10 @@ export function toPersistenceResult(job, outcome, audioOriginHistoryId = null, v
   if (outcome?.status === 'skipped_by_reason') return { ...base, _status: 'skipped_by_reason', deal_data: collection.deal_data,
     skip_details:outcome.skipDetails || {reason:collection._skip_reason_key,policy_version:CLOSURE_POLICY_VERSION} };
   if (outcome?.status === 'skipped' || outcome?.status === 'skip' || collection._reason === 'not_in_lost_stage') return { ...base, _status: 'skipped' };
+  const retry = !roleSpent && retryKind(outcome);
   return {
     ...base, _status: 'error',
+    ...(retry ? {pilot_retry_kind:retry} : {}),
     ...(roleMetadata ? { role_inference_metadata:roleMetadata } : {}),
     ...(roleUnaccounted ? { role_inference_unaccounted:true } : {}),
     ...(safeErrorUsageMeta(outcome?.analysis?.llm_meta) ? { llm_meta: safeErrorUsageMeta(outcome.analysis.llm_meta) } : {}),
@@ -174,7 +177,8 @@ export async function runJob({ job, queue, store, loadAudioWait, delivery, creat
       await checkLease();
       const verified = await resolveRetryTransition({client:processOptions.bitrix,dealId:Number(job.deal_id),loseDate:job.lose_date,wait:processOptions.wait});
       await checkLease();
-      if (verified?.status === 'obsolete') {
+      if (verified?.status === 'obsolete' || (job.trigger_type === 'nightly' && job.request_key?.startsWith('nightly:pilot:')
+          && verified?.status === 'current' && job.origin_stage_history_id !== verified.stageHistoryId)) {
         if (typeof queue.finishObsoleteTransition !== 'function' || !await queue.finishObsoleteTransition(job.id,job.lease_token)) throw new PrejudgeStageError();
         return {status:'obsolete'};
       }

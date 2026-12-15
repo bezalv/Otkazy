@@ -416,7 +416,10 @@ export async function persistResult(pool, result, { allowPilotError = false } = 
     if (status === 'error') {
       const message = pgSafeReason(result._error || result.pipeline_error || result._reason || 'неизвестная ошибка').slice(0, 1000);
       const meta = safeErrorUsageMeta(result.llm_meta);
-      const errorMetadata = { ...(meta ? { proof_repair: meta.proof_repair, judge_usage: meta.judge_usage,
+      const retry = allowPilotError && !roleSpent && !job.silent && ['live','nightly'].includes(job.trigger_type)
+        && ['bitrix','model','recognition'].includes(result.pilot_retry_kind) && result.pilot_retry_kind;
+      const errorMetadata = { ...(retry ? {pilot_retry_kind:retry} : {}),
+        ...(meta ? { proof_repair: meta.proof_repair, judge_usage: meta.judge_usage,
         judge_usage_known: meta.judge_usage_known, judge_usage_complete: meta.judge_usage_complete,
         usage_complete:roleSpent ? false : meta.usage_complete } : {}), ...(role ? { role_inference:role } : {}),
         ...(roleUnaccounted ? {role_inference_unaccounted:true} : {}) };
@@ -433,7 +436,7 @@ export async function persistResult(pool, result, { allowPilotError = false } = 
         ...(roleSpent && !meta ? {
           judge_prompt_tokens:null, judge_completion_tokens:null } : {}),
         ...(roleSpent ? { writer_prompt_tokens:null, writer_completion_tokens:null } : {}),
-        ...(meta || role || roleUnaccounted ? { ai_judge_json:JSON.stringify(errorMetadata) } : {}),
+        ...(meta || role || roleUnaccounted || retry ? { ai_judge_json:JSON.stringify(errorMetadata) } : {}),
       }, { returning: ' RETURNING id' }));
       if (inserted.rowCount !== 1 || !inserted.rows?.[0]?.id) throw new Error('Не удалось сохранить сбой');
       if (job.trigger_type === 'audio_wait') {

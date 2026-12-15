@@ -13,7 +13,7 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
-test('пилот запускает опрос и worker без webhook и ночного повтора',async()=>{
+test('пилот запускает опрос, worker и проверку повторов без webhook',async()=>{
   const calls=[];const timers=fakeTimers();const at='2026-11-05T00:00:00.000Z';let settings;
   const app=createApplication({pool:{async query(){return {rows:[{matches:true}]};}},pilotMode:true,liveEnabledAt:at,
     bitrixBaseUrl:'fixture',polzaKey:'fixture',intervals:{inbox:1000,worker:1000,nightly:1000}}, {
@@ -25,7 +25,7 @@ test('пилот запускает опрос и worker без webhook и но�
   });
   await app.start();assert.equal(settings.deliveryMode,'pilot65');assert.equal(settings.pilotEnabledAt,at);
   for(const [id,timer] of [...timers.pending])if(timer.ms===0)timers.fire(id);
-  await flush();await flush();assert.ok(calls.includes('poll'));assert.ok(calls.includes('worker'));assert.ok(!calls.includes('nightly'));
+  await flush();await flush();assert.ok(calls.includes('poll'));assert.ok(calls.includes('worker'));assert.ok(calls.includes('nightly'));
   await app.stop();
 });
 function fakeTimers() {

@@ -4,6 +4,7 @@ import { getRoleSessionContextScope } from '../worker/role-session-context.mjs';
 import { isDeepStrictEqual } from 'node:util';
 import { createHash } from 'node:crypto';
 import { needsVerifiedCallTiming, attachVerifiedCallTiming } from './call-timing.mjs';
+import { contactContinuation } from './contact-continuation.mjs';
 
 const SOURCE_LABELS = {
   calls: 'звонки',
@@ -306,7 +307,8 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       if (actualMs < expectedMs || String(history[0].ID) !== expectedHistoryId) throw new Error('История не подтверждает ожидаемый переход');
     }
   } catch (error) {
-    return { ...result, _status: 'error', _step: 'deal_or_history', _error: safeError(error) };
+    return { ...result, _status: 'error', _step: 'deal_or_history', _error: safeError(error),
+      ...(error?.retryable === true ? {retryable:true} : {}) };
   }
 
   const dealData = mapDeal(deal, reasons, history, now);
@@ -368,7 +370,8 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       if (latestMs > loseMs) return { ...result, _status: 'obsolete_transition' };
       if ((requireCurrentHistory || expectedHistoryId !== null) && String(latest.ID) !== String(history[0].ID)) throw new Error('История не подтверждает ожидаемый переход');
     } catch (error) {
-      return { ...result, _status: 'error', _step: 'fresh_deal_wait', _error: safeError(error) };
+      return { ...result, _status: 'error', _step: 'fresh_deal_wait', _error: safeError(error),
+        ...(error?.retryable === true ? {retryable:true} : {}) };
     }
   }
 
@@ -383,6 +386,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
       sources[key].attempts = attempts;
     } catch (error) {
       sources[key].error = safeError(error);
+      if (error?.retryable === true) sources[key].retryable = true;
       if (key === 'openlines' && error?.code === 'OPENLINES_LATEST_SESSION_UNVERIFIED') {
         sources[key].reason = 'latest_session_link_unverified';
       }
@@ -439,10 +443,14 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
         sources.calls.timing_verified++;
       } catch (error) {
         sources.calls.timing_errors.push({ activity_id: activityId, reason: 'actual_call_time_unverified',
-          error: safeError(error) });
+          error: safeError(error), ...(error?.retryable === true ? {retryable:true} : {}) });
       }
     }
-    if (sources.calls.timing_errors.length) throw new Error('Не подтверждено фактическое время записей');
+    if (sources.calls.timing_errors.length) {
+      const failure = new Error('Не подтверждено фактическое время записей');
+      failure.retryable = sources.calls.timing_errors.every(item => item.retryable === true);
+      throw failure;
+    }
   });
   await source('comments', async onAttempts => {
     raw.comments = await list(client, 'crm.timeline.comment.list', {
@@ -482,6 +490,14 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
         transition_id:expectedHistoryId, cutoff:cutoff.toISOString(), history_sha256:hash, history:JSON.parse(serialized) });
       let proof;
       try { proof = await verifyLatestSession(input); } catch { return false; }
+      if (proof == null && trustedRole && String(deal.ID) === String(id) && sessionsByChat.has(chat)
+          && await contactContinuation({client, deal, chats:raw.chats,
+            earlier:[...loadedSessions.values()].map(x => x.saved.history), latest,
+            cutoff:input.cutoff,transitionId:expectedHistoryId})) {
+        // Не выдаём привязку контакта за прямое доказательство авторства.
+        raw.sessions.push({session_id:Number(session),history:latest,link_source:'contact_continuation'});
+        return true;
+      }
       const proofCutoff = exactMillisTimestamp(proof?.cutoff), created = exactMillisTimestamp(proof?.session_created_at);
       const checks = proof?.checks;
       const keys = ['kind','deal_id','chat_id','session_id','line_id','cutoff','history_sha256','session_created_at','checks'];
@@ -598,6 +614,7 @@ export async function collectDeal({ client, dealId, silent = false, now = Date.n
   if (incomplete.length) {
     result._status = 'error';
     result._step = 'collect_incomplete';
+    if (incomplete.every(item => item.retryable === true)) result.retryable = true;
     result._error = `сбор неполный: ${incomplete.map(item => item.label).join(', ')}`;
     if (sources.calls.timing_errors?.length) result._error += '; не подтверждено фактическое время записей звонков: '
       + sources.calls.timing_errors.map(item => item.activity_id).join(', ');

@@ -5,6 +5,19 @@ import { exactMillisTimestamp } from '../time-precision.mjs';
 const DEFAULT_LEASE_SECONDS = 70 * 60;
 const EVENT_KEY = /^bitrix24:deal-stage-history:[1-9]\d{0,29}$/;
 const EVENT_PREFIX = 'bitrix24:deal-stage-history:';
+const pilotJobs = `(trigger_type in ('live','audio_wait') or
+  (trigger_type='nightly' and request_key ~ '^nightly:pilot:[1-9][0-9]*$'
+    and origin_stage_history_id is not null and not silent))`;
+
+async function nightlyBudget(client) {
+  const result = await client.query(`WITH current_time_value AS (SELECT clock_timestamp() AS instant),
+    bounds AS (SELECT instant, (date_trunc('day', (instant AT TIME ZONE 'UTC') + interval '3 hours')
+      - interval '3 hours') AT TIME ZONE 'UTC' AS starts FROM current_time_value)
+    SELECT instant, (SELECT count(*)::int FROM public.lost_processing_jobs j
+      WHERE j.trigger_type='nightly' AND j.created_at >= bounds.starts
+        AND j.created_at < bounds.starts + interval '24 hours') AS used FROM bounds`);
+  return result.rows[0];
+}
 
 function validId(value) {
   return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
@@ -107,19 +120,54 @@ export function createJobQueue(pool, { uuid = randomUUID, lease = DEFAULT_LEASE_
     // экземплярам одновременно проверить лимит и поставить лишнее задание.
     async enqueueNightlyBudgeted(action) {
       if (action?.triggerType !== 'nightly') throw new TypeError('Ожидалось ночное задание');
+      if (action.requestKey?.startsWith('nightly:pilot:')) throw new TypeError('Зарезервированный ключ пилота');
       return transaction(async client => {
         await client.query("SELECT pg_advisory_xact_lock(hashtextextended('lost-nightly-budget', 0))");
         const previous = await client.query('SELECT 1 FROM public.lost_processing_jobs WHERE request_key=$1', [action.requestKey]);
         if (previous.rows.length) return enqueueOn(client, action);
-        const result = await client.query(`WITH current_time_value AS (SELECT clock_timestamp() AS instant),
-          bounds AS (SELECT instant, (date_trunc('day', (instant AT TIME ZONE 'UTC') + interval '3 hours')
-            - interval '3 hours') AT TIME ZONE 'UTC' AS starts FROM current_time_value)
-          SELECT instant, (SELECT count(*)::int FROM public.lost_processing_jobs j
-            WHERE j.trigger_type='nightly' AND j.created_at >= bounds.starts
-              AND j.created_at < bounds.starts + interval '24 hours') AS used FROM bounds`);
-        const { instant, used } = result.rows[0];
+        const { instant, used } = await nightlyBudget(client);
         if (used >= NIGHTLY_MAX_DEALS) return { created: false, budgetExhausted: true };
         return enqueueOn(client, action, instant);
+      });
+    },
+
+    // В пилоте повторяем только отмеченные сбои исходного живого перехода.
+    // У ожидания записи свой планировщик. Ошибки старых прогонов без метки,
+    // ручные разборы, новая стадия и уже занятые сделки сюда не попадают.
+    async enqueueDuePilotRetry() {
+      if (!pilotEnabledAt) throw new Error('Пилот не включён');
+      return transaction(async client => {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('lost-nightly-budget', 0))");
+        const { instant, used } = await nightlyBudget(client);
+        if (used >= NIGHTLY_MAX_DEALS) return {created:false,budgetExhausted:true};
+        const result = await client.query(`
+          WITH candidate AS (
+            SELECT a.id, j.deal_id, j.lose_date, j.screenshots, split_part(live.request_key,':',3) AS origin
+            FROM public.lost_pipeline_attention p
+            JOIN public.lost_deal_analyses a ON a.deal_id=p.deal_id AND a.processed_at=p.last_attempt_at
+            JOIN public.lost_processing_jobs j ON j.id=a.pipeline_operation_id AND j.deal_id=a.deal_id
+            JOIN public.lost_processing_jobs live ON live.deal_id=j.deal_id AND live.lose_date=j.lose_date
+              AND live.trigger_type='live' AND NOT live.silent AND live.status='done'
+              AND live.request_key ~ '^bitrix24:deal-stage-history:[1-9][0-9]{0,29}$'
+              AND (j.id=live.id OR (j.trigger_type='nightly' AND j.request_key LIKE 'nightly:pilot:%'
+                AND j.origin_stage_history_id=split_part(live.request_key,':',3)))
+            WHERE p.retry_eligible AND j.status='done' AND NOT j.silent AND j.lose_date >= $1::timestamptz
+              AND a.pipeline_error IS NOT NULL AND a.ai_judge_json->>'pilot_retry_kind' IN ('bitrix','model','recognition')
+              AND (p.failed_attempts=1 OR a.ai_judge_json->>'pilot_retry_kind'<>'recognition')
+              AND a.processed_at <= $2::timestamptz -
+                CASE WHEN p.failed_attempts=1 THEN interval '30 minutes' ELSE interval '4 hours' END
+              AND NOT EXISTS (SELECT 1 FROM public.lost_processing_jobs x WHERE x.deal_id=j.deal_id
+                AND (x.status IN ('pending','processing','needs_review') OR x.request_key='nightly:pilot:'||a.id::text
+                  OR (x.trigger_type='live' AND x.created_at > live.created_at)))
+              AND NOT EXISTS (SELECT 1 FROM public.lost_audio_wait w WHERE w.deal_id=j.deal_id AND w.state='waiting')
+            ORDER BY a.processed_at,a.id LIMIT 1
+          )
+          INSERT INTO public.lost_processing_jobs
+            (id,request_key,deal_id,lose_date,trigger_type,origin_stage_history_id,silent,screenshots,created_at)
+          SELECT $3::uuid,'nightly:pilot:'||id::text,deal_id,lose_date,'nightly',origin,false,screenshots,$2::timestamptz
+          FROM candidate ON CONFLICT (request_key) DO NOTHING RETURNING request_key,deal_id`,
+          [pilotEnabledAt, instant, uuid()]);
+        return {created:result.rows.length === 1,...result.rows[0]};
       });
     },
 
@@ -128,7 +176,7 @@ export function createJobQueue(pool, { uuid = randomUUID, lease = DEFAULT_LEASE_
         update public.lost_processing_jobs
         set status = 'pending', lease_token = null, lease_until = null, updated_at = now()
         where status = 'processing' and lease_until <= now()
-          ${pilotEnabledAt ? "and lose_date >= $1::timestamptz and trigger_type in ('live','audio_wait')" : ''}
+          ${pilotEnabledAt ? 'and lose_date >= $1::timestamptz and '+pilotJobs : ''}
         returning id`, pilotEnabledAt ? [pilotEnabledAt] : []);
       return result.rows.length;
     },
@@ -141,7 +189,7 @@ export function createJobQueue(pool, { uuid = randomUUID, lease = DEFAULT_LEASE_
           with candidate as (
             select job.id from public.lost_processing_jobs job
             where job.status = 'pending' and job.available_at <= now()
-              ${pilotEnabledAt ? "and job.lose_date >= $3::timestamptz and job.trigger_type in ('live','audio_wait')" : ''}
+              ${pilotEnabledAt ? 'and job.lose_date >= $3::timestamptz and '+pilotJobs : ''}
               and not exists (
                 select 1 from public.lost_processing_jobs active
                 where active.deal_id = job.deal_id and active.status in ('processing', 'needs_review')
@@ -227,6 +275,14 @@ export function createJobQueue(pool, { uuid = randomUUID, lease = DEFAULT_LEASE_
           AND NOT EXISTS (
             SELECT 1 FROM public.lost_pipeline_attention a
             WHERE a.deal_id=j.deal_id AND a.retry_eligible=true
+            ${pilotEnabledAt ? `AND EXISTS (
+              SELECT 1 FROM public.lost_deal_analyses err JOIN public.lost_processing_jobs prev ON prev.id=err.pipeline_operation_id
+              WHERE err.deal_id=j.deal_id AND err.processed_at=a.last_attempt_at AND err.pipeline_error IS NOT NULL
+                AND j.request_key='nightly:pilot:'||err.id::text AND prev.lose_date=j.lose_date
+                AND err.ai_judge_json->>'pilot_retry_kind' IN ('bitrix','model','recognition')
+                AND (prev.request_key='bitrix24:deal-stage-history:'||j.origin_stage_history_id
+                  OR (prev.trigger_type='nightly' AND prev.origin_stage_history_id=j.origin_stage_history_id))
+            ) AND NOT EXISTS (SELECT 1 FROM public.lost_audio_wait w WHERE w.deal_id=j.deal_id AND w.state='waiting')` : ''}
           )
         RETURNING j.id`, [id, token]);
       return result.rows.length === 1;

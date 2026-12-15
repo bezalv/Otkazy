@@ -2,7 +2,7 @@
 // подключён к рабочей очереди. Очередь должна передать проверенный scope.
 import { verifiedInferenceConversation, verifiedInferenceContent } from '../collect/normalize.mjs';
 import { chatMillisTimestamp } from '../time-precision.mjs';
-import { isCanonicalRoleInferenceRequest, isValidRoleInferenceResponse } from '../analysis/chat-role-inference.mjs';
+import { isCanonicalRoleInferenceRequest, isValidRoleInferenceResponse, orderRoleEntries } from '../analysis/chat-role-inference.mjs';
 import { getRoleSessionContextScope } from './role-session-context.mjs';
 import { getRoleInferenceLedgerScope } from './role-inference-ledger.mjs';
 
@@ -38,8 +38,8 @@ export function createDurableRoleClient({ ledger, sessionContext, transport, che
         || item._chat_connector_unknown === true || item._session_unreferenced_files === true
         || item._session_context_ambiguous === true
         || (hasAttachment(item) && !verifiedInferenceContent(item, scope)))) return null;
-    const eligible = dated.filter(({time}) => time <= cutoffMs).sort((a,b) => a.time - b.time || a.index - b.index);
-    if (!eligible.length || eligible.length > 100 || eligible.some((x,i) => i && x.time === eligible[i-1].time)) return null;
+    const eligible = dated.filter(({time}) => time <= cutoffMs).map(x=>({...x,timestamp:x.time}));
+    if (!eligible.length || eligible.length > 100 || !orderRoleEntries(eligible,true)) return null;
     const ids = new Set(), entries=[];let chars=0;
     for(const [i,{item}] of eligible.entries()) {
       const id=String(item.message_id ?? ''), role=item.role==='Клиент'||item.role==='client'?'client'
@@ -47,7 +47,8 @@ export function createDurableRoleClient({ ledger, sessionContext, transport, che
       const direction=item.direction==='incoming'?'client':item.direction==='outgoing'?'manager':null;
       if(item.type!=='chat' || !/^[A-Za-z0-9_-]{1,120}$/.test(id) || ids.has(id)
           || (role && direction && role !== direction) || item.text.length>5000) return null;
-      ids.add(id);chars+=item.text.length;entries.push({localId:`m${String(i+1).padStart(3,'0')}`,text:item.text,observed:role||direction});
+      ids.add(id);chars+=item.text.length;entries.push({localId:`m${String(i+1).padStart(3,'0')}`,text:item.text,
+        observed:role||direction,simultaneous:eligible[i].simultaneous});
     }
     return chars <= 60_000 && isCanonicalRoleInferenceRequest(body,entries) ? entries : null;
   }

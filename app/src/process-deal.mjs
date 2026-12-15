@@ -13,6 +13,7 @@ import { sanitizeRoleInferenceMetadata } from './worker/role-inference-metadata.
 import { getDurableRoleClientLedger } from './worker/durable-role-client.mjs';
 import { getRoleInferenceLedgerScope } from './worker/role-inference-ledger.mjs';
 import { processScreenshots } from './screenshots/process.mjs';
+import { decideWithRetry } from './retry/failure.mjs';
 import { pgDecide } from './rules/pipeline-gate.mjs';
 import { dsEvaluate, dsInsufficientJudge } from './rules/data-sufficiency.mjs';
 import { runAgents } from './agents/index.mjs';
@@ -225,7 +226,7 @@ export async function processDeal({
   // Роли оцениваются только при явном подключении и подтверждённой сессии;
   // в рабочем обработчике отправку дополнительно защищает журнал попыток.
   if (semanticChatRoles === true) {
-    const prerequisites = pgDecide({ sources: collected._sources, recognition: { voices: normalized.voice_failures } });
+    const prerequisites = decideWithRetry({ sources: collected._sources, recognition: { voices: normalized.voice_failures } });
     if (prerequisites.block) return { status: 'blocked', collection: collected, audioWait, pipelineGate: prerequisites };
     // В ручном staging любая сессия, включая Wazzup с числовым ID,
     // должна быть подтверждена для конкретной сделки до отправки модели.
@@ -261,14 +262,14 @@ export async function processDeal({
       ...(!chatRoleInferenceMetadata && (chatRoleInferenceStats.model_calls > 0 || roleInferenceClient !== undefined)
         ? {chatRoleInferenceUnaccounted:true} : {}) } : {};
   try {
-  const earlyGate = pgDecide({ sources: collected._sources, communications: normalized.deal_data.communications,
+  const earlyGate = decideWithRetry({ sources: collected._sources, communications: normalized.deal_data.communications,
     recognition: { voices: normalized.voice_failures }, allowNonmaterialUnknown: semanticChatRoles === true });
   if (earlyGate.block) return { status: 'blocked', collection: collected, audioWait, pipelineGate: earlyGate,
     ...roleFields() };
 
   const calls = await transcribeCalls({ dealData: normalized.deal_data, transcribe: transcribeAndCheckpoint });
   const recognition = { calls: calls.transcription_errors, voices: normalized.voice_failures, screenshots: [] };
-  const initialGate = pgDecide({ sources: collected._sources, recognition, communications: normalized.deal_data.communications,
+  const initialGate = decideWithRetry({ sources: collected._sources, recognition, communications: normalized.deal_data.communications,
     allowNonmaterialUnknown: semanticChatRoles === true });
   if (initialGate.block) return { status: 'blocked', collection: collected, audioWait, calls, pipelineGate: initialGate,
     ...roleFields() };
@@ -277,7 +278,7 @@ export async function processDeal({
   const analytics = buildCommunicationAnalytics(buildJournal(journalInput), evaluatedAt);
   const screenshotResult = await processScreenshots({ base: analytics, resolveFile, downloadFile, client: checkedLlm });
   recognition.screenshots = screenshotResult.failures;
-  const pipelineGate = pgDecide({ sources: collected._sources, recognition, communications: calls.communications,
+  const pipelineGate = decideWithRetry({ sources: collected._sources, recognition, communications: calls.communications,
     allowNonmaterialUnknown: semanticChatRoles === true });
   if (pipelineGate.block) return { status: 'blocked', collection: collected, audioWait, calls, pipelineGate,
     ...roleFields() };

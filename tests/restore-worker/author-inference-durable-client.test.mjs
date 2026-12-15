@@ -51,13 +51,14 @@ function harness({ sessionContext, reserve, preSend, finish, checkLease, respons
 }
 const cutoff='2026-01-01T00:01:00.000Z';
 const infer = (client,communications) => inferChatRoles({communications,client,cutoff,dealId:'42'});
-async function verifiedRows(family='Wazzup', attachment=false, sessionCount=1) {
+async function verifiedRows(family='Wazzup', attachment=false, sessionCount=1, simultaneous=false) {
   const code=family==='Wappi'?'opaque':'wz_test';
   const history={chatId:1,sessionId:2,chat:{1:{entityId:`${code}|9|client|user`}},
     users:{55:family==='Wappi'?{}:{connector:true}},files:{},message:{50:{id:50,senderid:55,date:'2026-01-01T00:00:01Z',text:'Сообщение'}}};
   if(attachment){history.files={77:{id:77,type:'image',name:'sample.jpg'}};history.message[50].params={FILE_ID:[77]};}
   const histories=Array.from({length:sessionCount},(_,i)=>({...structuredClone(history),sessionId:2+i,
     message:{[50+i]:{...structuredClone(history.message[50]),id:50+i,date:`2026-01-01T00:00:0${i+1}Z`}}}));
+  if(simultaneous)histories[0].message[51]={...histories[0].message[50],id:51,text:'Вторая реплика'};
   const bitrix={async request(method,body){
     if(method==='crm.deal.get')return {result:{ID:'42',STAGE_ID:'C23:LOSE'}};
     if(method==='crm.stagehistory.list')return {result:{items:[{ID:'101',STAGE_ID:'C23:LOSE',CREATED_TIME:cutoff}]}};
@@ -73,6 +74,15 @@ async function verifiedRows(family='Wazzup', attachment=false, sessionCount=1) {
   const rows=(await normalizeCommunications({collection,verifyFallbackSession:scope.verify,roleSessionContext:scope})).deal_data.communications;
   contexts.set(rows,scope);return rows;
 }
+test('две реплики в одну секунду в проверенной сессии не блокируют остальные сообщения',async()=>{
+  const input=await verifiedRows('Wazzup',false,1,true);
+  const h=harness({sessionContext:contexts.get(input),response:result([
+    {id:'m001',role:'client',impact:'not_applicable'},{id:'m002',role:'manager',impact:'not_applicable'}])});
+  const output=await infer(h.client,input);
+  assert.equal(h.sent,1);assert.equal(output.stats.resolved,2);
+  assert.deepEqual(output.communications.map(x=>x.direction),['incoming','outgoing']);
+});
+
 async function verifiedRequest() {
   const group=await verifiedRows();let request;
   await inferChatRoles({communications:group,dealId:'42',cutoff,client:{requireVerifiedSession:true,

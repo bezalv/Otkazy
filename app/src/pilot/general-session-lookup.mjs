@@ -25,10 +25,12 @@ const failure = reason => ({ status: 'unverified', reason });
  * окно и линия ограничены, права могут скрывать строки, offset может смещаться.
  * Вводимые значения должны быть получены доверенным внутренним вызывающим.
  */
-export async function lookupSession({ client, dealId, chatId, sessionId, lineId, cutoff, from, maxPages = MAX_PAGES, signal } = {}) {
+export async function lookupSession({ client, dealId, contactId = null, chatId, sessionId, lineId, cutoff, from, maxPages = MAX_PAGES, signal } = {}) {
   const deal = id(dealId), chat = id(chatId), session = id(sessionId), line = id(lineId);
+  const entityId = contactId === null ? deal : id(contactId);
+  const entityType = contactId === null ? 'deal' : 'contact';
   const startTime = time(from), endTime = time(cutoff);
-  if (!client || typeof client.request !== 'function' || !deal || !chat || !session || !line
+  if (!client || typeof client.request !== 'function' || !deal || !entityId || !chat || !session || !line
       || startTime === null || endTime === null || startTime > endTime || endTime - startTime > MAX_WINDOW_MS
       || !Number.isSafeInteger(maxPages) || maxPages < 1 || maxPages > MAX_PAGES
       || (signal != null && typeof signal.throwIfAborted !== 'function')) return failure('invalid_input');
@@ -60,7 +62,7 @@ export async function lookupSession({ client, dealId, chatId, sessionId, lineId,
         const rowChat = id(row.chatId), rowCrmId = id(row.crmEntityId);
         const entity = typeof row.crmEntityType === 'string' ? row.crmEntityType : '';
         const closed = row.dateClose == null || row.dateClose === '' ? null : time(row.dateClose);
-        if (rowChat !== chat || rowCrmId !== deal || entity.toLowerCase() !== 'deal'
+        if (rowChat !== chat || rowCrmId !== entityId || entity.toLowerCase() !== entityType
             || (row.dateClose != null && row.dateClose !== '' && (closed === null || closed < created))) {
           return failure('target_mismatch');
         }

@@ -199,7 +199,8 @@ export async function runAgents({ prepared, pipelineGate, analytics, screenshotS
     try {
       judgeResponse = await client.complete(prepared.judge_request_body, { role: 'judge' });
     } catch (error) {
-      return pipelineError(`Сбой судьи: ${providerFailure(error)}`, prepared);
+      return { ...pipelineError(`Сбой судьи: ${providerFailure(error)}`, prepared),
+        ...(error?.retryable === true ? {retryable:true} : {}) };
     }
     try {
       parsed = parseJudgeResponse(judgeResponse, prepared, writerSystemPrompt, now);
@@ -278,7 +279,8 @@ export async function runAgents({ prepared, pipelineGate, analytics, screenshotS
     try {
       response = await client.complete(parsed.writer_request_body, { role: 'writer' });
     } catch (error) {
-      return afterRepairFailure(`Сбой писателя: ${providerFailure(error)}`, prepared, { parsed }, repaired);
+      return { ...afterRepairFailure(`Сбой писателя: ${providerFailure(error)}`, prepared, { parsed }, repaired),
+        ...(error?.retryable === true ? {retryable:true} : {}) };
     }
     writerOutput = parseWriterResponse(response, parsed);
     if (!writerOutput) return afterRepairFailure('Сбой писателя: пустой ответ модели', prepared, { parsed, writerResponse: response }, repaired);

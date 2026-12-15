@@ -271,8 +271,7 @@ export function createApplication({ pool, bitrixBaseUrl, polzaKey, applicationTo
       return result;
     } : inboxTick, 0);
     schedule('worker', workerTick, 0);
-    if (pilotMode) checks.nightly='ok';
-    else schedule('nightly', () => runtime.nightly(), 0);
+    schedule('nightly', () => runtime.nightly(), 0);
     scheduleDatabase(0);
   }
 

@@ -66,12 +66,40 @@ function observedRole(item) {
   return role || direction;
 }
 
+// В Б24 точность дат до секунды. Только для подтверждённой истории одной
+// сессии используем ID сообщений для стабильной нумерации внутри секунды.
+// Не утверждаем, что одна из этих фраз была ответом на другую.
+export function orderRoleEntries(entries, verified) {
+  entries.sort((a,b) => a.timestamp - b.timestamp || a.index - b.index);
+  for (let start=0, end; start<entries.length; start=end) {
+    end=start+1;
+    while (end<entries.length && entries[start].timestamp===entries[end].timestamp) end++;
+    if (end===start+1) continue;
+    if (!verified) return false;
+    const tied=entries.slice(start,end), session=bitrixId(tied[0].item.inference_session_id);
+    const ids=new Set();
+    for (const entry of tied) {
+      const parts=/^([1-9]\d*)_([1-9]\d*)$/.exec(entry.item.message_id);
+      if (!session || parts?.[1]!==session || bitrixId(entry.item.inference_session_id)!==session
+          || !bitrixId(parts[2]) || ids.has(parts[2])) return false;
+      ids.add(parts[2]);
+      entry.sequence=Number(parts[2]);
+      entry.simultaneous='m'+String(start+1).padStart(3,'0');
+    }
+    entries.splice(start,tied.length,...tied.sort((a,b)=>a.sequence-b.sequence));
+  }
+  return true;
+}
+
 function buildRequest(entries) {
+  const tied=entries.some(entry=>entry.simultaneous);
+  const system=tied ? SYSTEM+'\nУ сообщений с одинаковым simultaneous совпадает секунда. Их взаимный порядок неизвестен. Не выводи автора из порядка этих сообщений. observed — подтверждённая сторона сообщения.' : SYSTEM;
   return {
     model: 'openai/gpt-6-sol', provider: { order: ['openai/flex', 'openai'], allow_fallbacks: true },
     reasoning: { effort: 'low' }, temperature: 0, max_tokens: 5000,
-    messages: [{ role: 'system', content: SYSTEM },
-      { role: 'user', content: JSON.stringify({ messages: entries.map(({ localId, text }) => ({ id: localId, text })) }) }],
+    messages: [{ role: 'system', content: system },
+      { role: 'user', content: JSON.stringify({ messages: entries.map(({ localId, text, simultaneous, observed }) =>
+        ({ id: localId, text, ...(simultaneous ? {simultaneous} : {}), ...(tied && observed ? {observed} : {}) })) }) }],
     response_format: { type: 'json_schema', json_schema: { name: 'chat_roles', strict: true,
       schema: { type: 'object', additionalProperties: false, required: ['roles'], properties: {
         roles: { type: 'array', items: { type: 'object', additionalProperties: false, required: ['id', 'role', 'impact'],
@@ -128,6 +156,7 @@ const OFFER_OR_CONSENT = /(?:цен[аыуеой]|стоимост|рубл|ру
 
 function neutralContext(entries, roles, index) {
   const entry = entries[index];
+  if (entry.simultaneous) return false;
   if (!ACK.test(entry.text.trim())) return false;
   const decision = roles.get(entry.localId);
   if (decision.role !== 'unknown' || decision.impact !== 'not_material') return false;
@@ -266,12 +295,10 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
           || typeof item.text !== 'string' || !item.text.trim() || item.text.length > MAX_MESSAGE_CHARS
           || (ambiguous(item) && known)) invalid = true;
       seen.add(message); chars += typeof item.text === 'string' ? item.text.length : MAX_CHARS + 1;
-      entries.push({ index, timestamp, text: item.text, observed: known });
+      entries.push({ item, index, timestamp, text: item.text, observed: known });
     }
     if (chars > MAX_CHARS) invalid = true;
-    entries.sort((a, b) => a.timestamp - b.timestamp || a.index - b.index);
-    // Одновременно пришедшие сообщения не образуют проверенного порядка.
-    if (entries.some((entry, i) => i && entry.timestamp === entries[i - 1].timestamp)) invalid = true;
+    if (!orderRoleEntries(entries,requireVerified && completeVerifiedGroup)) invalid = true;
     if (invalid) { skipped(!completeVerifiedGroup ? 'unverified_session' : 'invalid_context'); stats.unresolved += eligibleCandidates.length; continue; }
     // Опциональный ограниченный транспорт запечатывается при неизвестном или
     // некорректном результате. Не продолжать другие сессии этой же попытки:
@@ -334,7 +361,8 @@ export async function inferChatRoles({ communications, client, cutoff, dealId } 
         if (neutralContext(entries,roles,index)) {
           result[entry.index] = trustNeutralReaction({ ...original, _unknown_role_nonmaterial: ROLE_SOURCE });
           stats.nonmaterial_unknown++;
-        } else if (isUnattributedReaction(original)) {
+        } else if (isUnattributedReaction(original, requireVerified && !entry.simultaneous && !entries[index-1]?.simultaneous
+          ? entries[index-1]?.item : null)) {
           // Не подменяем impact модели и не приписываем реакцию клиенту.
           // Судья увидит неизвестного автора; ссылаться на реакцию как на
           // доказательство запрещено отдельной проверкой ответа судьи.

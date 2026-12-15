@@ -63,7 +63,13 @@ export async function prepareRuntime({ pool, bitrixBaseUrl, polzaKey, bitrixLimi
           }
         });
       },
-      nightly: nowMs => run(() => runNightlyCycle({ pool, queue: dependencies.queue, bitrix: dependencies.bitrix, nowMs })),
+      nightly: nowMs => run(async () => {
+        if (deliveryMode !== 'pilot65') return runNightlyCycle({ pool, queue: dependencies.queue, bitrix: dependencies.bitrix, nowMs });
+        await validateLiveConfig(pool, pilotEnabledAt);
+        const result = await dependencies.queue.enqueueDuePilotRetry();
+        if (result.created) diagnostic({event:'pilot_retry_enqueued',deal_id:result.deal_id,request_key:result.request_key});
+        return result;
+      }),
       async close({ graceMs = 25000 } = {}) {
         if (!Number.isSafeInteger(graceMs) || graceMs < 1 || graceMs > 300000) throw new TypeError('Некорректный срок завершения');
         if (!drainPromise) {
